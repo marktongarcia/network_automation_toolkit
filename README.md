@@ -10,8 +10,8 @@ When you are troubleshooting automation logic, you often need multiple tools ope
 
 ## Feature Set
 
-- `J2 Renderer` (Jinja2 template rendering, with an optional NetBox mode, a variables check that finds typos and unused variables, and hover help on variables, filters and block tags)
-- `Regex Tester` (Python `re`, with a token-by-token explanation, hover highlighting on the pattern, flags, named groups, replace preview, and a portability check for `grep -E`/`grep -P` and Cisco IOS/IOS-XE)
+- `J2 Renderer` (Jinja2 template rendering as Python, Ansible or NetBox would do it, with the matching Python code, a variables check that finds typos and unused variables, and hover help on variables, filters and block tags)
+- `Regex Tester` (Python `re`, with a token-by-token explanation, hover highlighting on the pattern, flags, named groups, replace preview, a portability check for `grep -E`/`grep -P`, Splunk SPL and Cisco IOS/IOS-XE, and "Copy as" snippets for Python, Ansible, TextFSM, Splunk and grep)
 - `TextFSM Parser` for structured extraction from CLI output: load any template from the ntc-templates library by platform and command (abbreviations like `sh ip int br` work), results as a table, a template check (unused Values, unreachable states, rules that never matched, records dropped by `Required`), and two-way hover between template, input and results
 - `Data Format Converter` (`JSON <-> XML <-> YAML`)
 - `JMESPath Validator` for JSON filtering and selection
@@ -52,27 +52,56 @@ Matches and highlights come from Python's `re` module, which is also what Ansibl
 same pattern works in:
 
 - `grep -P` and `grep -E` / `sed -E` / `awk`: tested with the real `grep` when it is installed
+- Splunk SPL (`rex`, `regex`, `eval match()`/`replace()`): Splunk uses PCRE on whole events, so the
+  pattern is tested with `grep -Pz` (PCRE, the whole text as one event). The notes cover what is
+  specific to Splunk: `rex` makes fields only from named groups, SPL has no flag options (use `(?i)`),
+  and PCRE's `\Z` also matches before a final newline
 - Cisco IOS/IOS-XE (`| include`, `show ip bgp regexp`, AS-path and community lists): rule-based, with
   hints such as `\d` -> `[0-9]` and what `_` means in BGP regexes
+
+The **Copy as** box (after the Regex quick reference, above Run) gives the same regex, correctly quoted, as Python `re`, an
+Ansible `regex_search`/`regex_replace` task line, a TextFSM `Value`, Splunk `rex` / `regex` (or
+`rex mode=sed` when Replace is on) and a `grep` command.
 
 Each pattern runs in a separate process with a 2-second limit, so a runaway pattern such as `(a+)+$`
 is stopped instead of hanging the app.
 
-## J2 Renderer: NetBox Mode
+## J2 Renderer: Render as Python, Ansible or NetBox
 
-The **NetBox mode** checkbox in the J2 Renderer is off by default; with it off, the renderer works as before.
+The **Render as** selector sets how the template is rendered. Every mode is sandboxed (a template
+cannot reach Python internals, `range()` stops at 100,000 items) and stops when the output passes 5 MB.
 
-Ticking it:
+**Python (Jinja2)**, the default, renders like `jinja2` in a script. The options row sets
+`trim_blocks` and `lstrip_blocks` (both on, as before), `keep_trailing_newline`, `undefined`
+(`StrictUndefined`, `Undefined` or `ChainableUndefined`) and the `do` and `loopcontrols` extensions.
+The **Python equivalent** box under the output shows the code that gives the same result, and has a
+Copy button.
+
+**Ansible** renders like `ansible.builtin.template`:
+
+- `trim_blocks: true`, `lstrip_blocks: false`, and the template's trailing newline is kept
+- `foo.bar | default(x)` works when `foo` is missing, while printing a missing value is an error
+- a standard-library subset of Ansible's filters: `to_json`, `to_nice_json`, `to_yaml`,
+  `to_nice_yaml`, `from_json`, `from_yaml`, `regex_search`, `regex_findall`, `regex_replace`,
+  `regex_escape`, `combine`, `dict2items`, `items2dict`, `flatten`, `ternary`, `bool`, `b64encode`,
+  `b64decode`, `mandatory`, `type_debug`; the tests `match`, `search` and `regex`; and an `ipaddr`
+  subset (`address`, `network`, `netmask`, `prefix`, `broadcast`, `ipv4`, `ipv6`). They follow
+  ansible-core's own code ([ansible_filters.py](ansible_filters.py)). Filters from other collections
+  (such as `ansible.netcommon`) are not available.
+
+**NetBox**:
 
 - loads a NetBox-style sample: a device with interfaces, IP addresses, VLANs and prefixes, shaped like
   NetBox REST API data (`/api/dcim/...`, `/api/ipam/...`), in JSON or YAML
 - renders the way a NetBox 4.7.4 config template does with no `environment_params`: sandboxed,
   autoescape off, no `trim_blocks`/`lstrip_blocks`, missing variables render empty (`Undefined`, not
   `StrictUndefined`), a stub `env` filter, CRLF converted to LF
-- shows the template line number in errors
 
 If you have edited the template or variables, you are asked before they are replaced. NetBox models
 (`dcim.Device`, `ipam.Prefix`, ...) are not available, so templates must read their data from variables.
+
+In every mode, errors start with the template line (`Line 3: ...`), an unknown filter says where it
+would come from, and the Variables box marks a JSON or YAML error at its line and column.
 
 ## HTTP Payload Tester
 
@@ -156,6 +185,8 @@ GitHub Actions for every push and pull request (`.github/workflows/tests.yml`).
 .
 ├── app.py                  # Flask app and all API endpoints
 ├── regex_engine.py         # Regex Tester: time-limited matching and portability rules
+├── j2_tools.py             # J2 Renderer: render modes, options, size cap, error messages
+├── ansible_filters.py      # J2 Renderer: Ansible filter and test subset (standard library)
 ├── hover_trace.py          # Data for hover tooltips (J2 line mapping, TextFSM rule trace)
 ├── textfsm_tools.py        # TextFSM template info/check and ntc-templates lookup
 ├── http_tools.py           # HTTP Payload Tester: header/payload checks and sending the request
@@ -166,6 +197,9 @@ GitHub Actions for every push and pull request (`.github/workflows/tests.yml`).
 │   └── style.css           # Layout and themes
 ├── tests/
 │   ├── test_app.py         # Endpoint tests (pytest)
+│   ├── test_j2_modes.py    # J2 Renderer: render modes, options, limits and errors
+│   ├── test_ansible_filters.py   # Ansible filter subset against ansible-core's behaviour
+│   ├── test_j2_frontend.py       # J2 Python-equivalent code and Variables check (JS; needs node)
 │   ├── test_http_tester.py # HTTP Payload Tester endpoints against local servers (no internet needed)
 │   ├── test_http_payload_check.py  # Payload check and curl command (JS) against Python and real curl (needs node)
 │   ├── test_regex_explain.py     # Regex explanation (JS) checked against Python's compiler (needs node)

@@ -62,6 +62,8 @@ def jinja_segments(env, template_text, variables, expected_output, postprocess=N
     if _MARK_RE.sub("", marked) != expected_output:
         return None
 
+    # Each segment collects its text as a list of parts, joined once at the end: appending to
+    # one string copied the whole output for every piece (quadratic on big loops).
     segments = []
 
     def add(line, text, ordinal):
@@ -69,9 +71,9 @@ def jinja_segments(env, template_text, variables, expected_output, postprocess=N
             return
         last = segments[-1] if segments else None
         if last and last[0] == line and last[2] == ordinal:
-            last[1] += text
+            last[1].append(text)
         else:
-            segments.append([line, text, ordinal])
+            segments.append([line, [text], ordinal])
 
     pos = 0
     line, ordinal = None, None
@@ -81,6 +83,8 @@ def jinja_segments(env, template_text, variables, expected_output, postprocess=N
         ordinal = None if k < 0 else k
         pos = m.end()
     _emit(add, marked[pos:], line, ordinal)
+    for segment in segments:
+        segment[1] = "".join(segment[1])
     return segments
 
 
@@ -97,12 +101,17 @@ def _emit(add, text, line, ordinal):
         add(line + i, part if last else part + "\n", None)
 
 
+TRACE_LIMIT = 20_000  # input lines traced for hover; later lines are parsed but not traced
+
+
 class TracingTextFSM(textfsm.TextFSM):
-    """TextFSM that records, per input line, the rule that matched and the captured Values."""
+    """TextFSM that records, per input line, the rule that matched and the captured Values
+    (for the first TRACE_LIMIT input lines; trace_truncated says when there were more)."""
 
     def __init__(self, template):
         super().__init__(template)
         self.trace = []
+        self.trace_truncated = False
         self.dropped = []  # records lost because a Required Value was empty
         self._line_index = -1
 
@@ -133,15 +142,18 @@ class TracingTextFSM(textfsm.TextFSM):
                 action = ".".join(op for op in (rule.line_op, rule.record_op) if op)
                 if rule.new_state:
                     action = f"{action} -> {rule.new_state}".strip()
-                self.trace.append({
-                    "line": self._line_index,
-                    "state": state,
-                    "rule": rule.match,
-                    "rule_line": rule.line_num,
-                    "action": action,
-                    "values": values,
-                    "record": record_index,
-                })
+                if self._line_index < TRACE_LIMIT:
+                    self.trace.append({
+                        "line": self._line_index,
+                        "state": state,
+                        "rule": rule.match,
+                        "rule_line": rule.line_num,
+                        "action": action,
+                        "values": values,
+                        "record": record_index,
+                    })
+                else:
+                    self.trace_truncated = True
 
                 if self._Operations(rule, line):
                     if rule.new_state:
@@ -167,13 +179,13 @@ def inspect_template(env, template_text, variables, netbox_names=()):
     """
     import sys
 
-    from jinja2 import Undefined, meta
+    from jinja2 import ChainableUndefined, Undefined, meta
 
     try:
         ast = env.parse(template_text)
+        referenced = set(meta.find_undeclared_variables(ast))
     except Exception:
         return None
-    referenced = set(meta.find_undeclared_variables(ast))
     provided = set(variables) if isinstance(variables, dict) else set()
     known = set(env.globals)
 
@@ -196,7 +208,10 @@ def inspect_template(env, template_text, variables, netbox_names=()):
         seen.add((key, line))
         missing.append({"line": line, "message": undefined._undefined_message, "kind": kind})
 
-    class RecordingUndefined(Undefined):
+    # Keep chainable lookups (Ansible: foo.bar | default(x) with foo missing) working in the probe.
+    base = ChainableUndefined if issubclass(env.undefined, ChainableUndefined) else Undefined
+
+    class RecordingUndefined(base):
         __slots__ = ()
 
         def __str__(self):
@@ -312,7 +327,7 @@ def variable_usage(env, template_text, variables, variables_text):
     import sys
 
     import yaml
-    from jinja2 import Undefined, meta
+    from jinja2 import ChainableUndefined, Undefined, meta
 
     if not isinstance(variables, dict):
         return None
@@ -363,7 +378,7 @@ def variable_usage(env, template_text, variables, variables_text):
         path = base + ((str(key) if isinstance(obj, dict) else key),)
         accessed.setdefault(path, set()).add(line)
 
-    probe = env.overlay(undefined=Undefined)
+    probe = env.overlay(undefined=ChainableUndefined if issubclass(env.undefined, ChainableUndefined) else Undefined)
     cls = type(env)
 
     def tracking_getattr(obj, attribute):
@@ -382,7 +397,10 @@ def variable_usage(env, template_text, variables, variables_text):
     except Exception:
         pass  # usage collected so far is still useful
 
-    referenced = set(meta.find_undeclared_variables(ast))
+    try:
+        referenced = set(meta.find_undeclared_variables(ast))
+    except Exception:
+        return None
     for name in referenced:
         if name in variables:
             accessed.setdefault((str(name),), set())

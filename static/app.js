@@ -165,7 +165,7 @@ const j2FallbackVars = {
   json: '{\n  "hostname": "R1-EDGE",\n  "loopback": {\n    "ip": "192.168.255.1",\n    "mask": "255.255.255.255"\n  },\n  "interfaces": [\n    {\n      "name": "GigabitEthernet0/0",\n      "description": "WAN_TO_ISP",\n      "ip": "10.10.10.1",\n      "mask": "255.255.255.252",\n      "shutdown": false\n    },\n    {\n      "name": "GigabitEthernet0/1",\n      "description": "LAN_USERS",\n      "ip": "172.16.20.1",\n      "mask": "255.255.255.0",\n      "shutdown": false\n    }\n  ]\n}',
   yaml: 'hostname: R1-EDGE\nloopback:\n  ip: 192.168.255.1\n  mask: 255.255.255.255\ninterfaces:\n  - name: GigabitEthernet0/0\n    description: WAN_TO_ISP\n    ip: 10.10.10.1\n    mask: 255.255.255.252\n    shutdown: false\n  - name: GigabitEthernet0/1\n    description: LAN_USERS\n    ip: 172.16.20.1\n    mask: 255.255.255.0\n    shutdown: false\n'
 };
-// Sample used by the J2 Renderer when NetBox mode is ticked. Variables are shaped like NetBox REST API data.
+// Sample used by the J2 Renderer when Render as: NetBox is chosen. Variables are shaped like NetBox REST API data.
 const j2NetboxSample = {
   template: "{#- NetBox sample. Variables are shaped like NetBox REST API data (dcim + ipam). -#}\nhostname {{ device.name }}\n! {{ device.device_type.manufacturer.name }} {{ device.device_type.model }} | site {{ device.site.name }} | role {{ device.role.name }} | {{ device.status.label }}\n!\n{%- for vlan in vlans %}\nvlan {{ vlan.vid }}\n   name {{ vlan.name }}\n{%- endfor %}\n!\n{%- for intf in interfaces %}\ninterface {{ intf.name }}\n{%- if intf.description %}\n   description {{ intf.description }}\n{%- endif %}\n{%- if intf.mode and intf.mode.value == \"access\" %}\n   switchport access vlan {{ intf.untagged_vlan.vid }}\n{%- endif %}\n{%- for ip in ip_addresses if ip.assigned_object.name == intf.name %}\n   ip address {{ ip.address }}\n{%- endfor %}\n   {{ \"no shutdown\" if intf.enabled else \"shutdown\" }}\n!\n{%- endfor %}\n{%- for p in prefixes %}\nip prefix-list {{ device.site.slug | upper }}-LOCAL seq {{ loop.index * 10 }} permit {{ p.prefix }}\n{%- endfor %}\n!\nsnmp-server location {{ device.custom_fields.snmp_location | default(\"unknown\", true) }}\n",
   json: "{\n  \"device\": {\n    \"id\": 101,\n    \"name\": \"lab-leaf-01\",\n    \"device_type\": {\n      \"manufacturer\": {\n        \"name\": \"Arista\",\n        \"slug\": \"arista\"\n      },\n      \"model\": \"DCS-7050SX3-48YC8\"\n    },\n    \"role\": {\n      \"name\": \"Leaf\",\n      \"slug\": \"leaf\"\n    },\n    \"platform\": {\n      \"name\": \"EOS\",\n      \"slug\": \"eos\"\n    },\n    \"site\": {\n      \"name\": \"Lab DC1\",\n      \"slug\": \"lab-dc1\"\n    },\n    \"status\": {\n      \"value\": \"active\",\n      \"label\": \"Active\"\n    },\n    \"primary_ip4\": {\n      \"address\": \"10.255.0.11/32\"\n    },\n    \"custom_fields\": {\n      \"snmp_location\": \"Lab DC1, Row A, Rack 3\"\n    }\n  },\n  \"interfaces\": [\n    {\n      \"name\": \"Ethernet1\",\n      \"description\": \"uplink to lab-spine-01\",\n      \"enabled\": true,\n      \"mode\": null\n    },\n    {\n      \"name\": \"Ethernet2\",\n      \"description\": \"server01\",\n      \"enabled\": true,\n      \"mode\": {\n        \"value\": \"access\",\n        \"label\": \"Access\"\n      },\n      \"untagged_vlan\": {\n        \"vid\": 110,\n        \"name\": \"SERVERS\"\n      }\n    },\n    {\n      \"name\": \"Ethernet3\",\n      \"description\": \"\",\n      \"enabled\": false,\n      \"mode\": null\n    },\n    {\n      \"name\": \"Loopback0\",\n      \"description\": \"router-id\",\n      \"enabled\": true,\n      \"mode\": null\n    }\n  ],\n  \"ip_addresses\": [\n    {\n      \"address\": \"10.0.1.1/31\",\n      \"assigned_object\": {\n        \"name\": \"Ethernet1\"\n      }\n    },\n    {\n      \"address\": \"10.255.0.11/32\",\n      \"assigned_object\": {\n        \"name\": \"Loopback0\"\n      }\n    }\n  ],\n  \"vlans\": [\n    {\n      \"vid\": 110,\n      \"name\": \"SERVERS\"\n    },\n    {\n      \"vid\": 120,\n      \"name\": \"STORAGE\"\n    }\n  ],\n  \"prefixes\": [\n    {\n      \"prefix\": \"10.110.0.0/24\",\n      \"vlan\": {\n        \"vid\": 110\n      },\n      \"status\": {\n        \"value\": \"active\"\n      }\n    },\n    {\n      \"prefix\": \"10.120.0.0/24\",\n      \"vlan\": {\n        \"vid\": 120\n      },\n      \"status\": {\n        \"value\": \"active\"\n      }\n    }\n  ]\n}",
@@ -646,6 +646,164 @@ function renderRegexPortability(container, report) {
   });
   container.appendChild(list);
 }
+
+// --- Regex Copy as (pure; tests/test_regex_copy_as.py runs it with Node) ----------------------
+
+// Capturing groups in a Python pattern: ( not escaped, not in [...], and not (?: (?= (?! (?<= (?<!
+// (?P<name> counts; so does a plain (.
+function regexCaptureCount(pattern) {
+  let count = 0;
+  let inClass = false;
+  for (let i = 0; i < pattern.length; i += 1) {
+    const c = pattern[i];
+    if (c === '\\') {
+      i += 1;
+    } else if (inClass) {
+      if (c === ']') inClass = false;
+    } else if (c === '[') {
+      inClass = true;
+      if (pattern[i + 1] === '^') i += 1;
+      if (pattern[i + 1] === ']') i += 1; // a ] right after [ or [^ is a literal
+    } else if (c === '(') {
+      if (pattern[i + 1] !== '?') count += 1;
+      else if (pattern.slice(i + 1, i + 4) === '?P<') count += 1;
+    }
+  }
+  return count;
+}
+
+// A Python string literal: r'...' when possible, else r"...", else a normal string with escapes.
+function pyStringLiteral(s) {
+  const oddTrailing = (s.match(/\\+$/) || [''])[0].length % 2 === 1;
+  const multiLine = /[\r\n]/.test(s);
+  if (!oddTrailing && !multiLine && !s.includes("'")) return `r'${s}'`;
+  if (!oddTrailing && !multiLine && !s.includes('"')) return `r"${s}"`;
+  return `'${s.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\t/g, '\\t')}'`;
+}
+
+// A double-quoted Jinja string (Jinja decodes it with Python's unicode-escape rules).
+function jinjaStringLiteral(s) {
+  return `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\t/g, '\\t')}"`;
+}
+
+const PY_FLAG_NAMES = { i: 're.I', m: 're.M', s: 're.S', x: 're.X' };
+
+// A double-quoted SPL string. SPL turns \\ into \ and \" into ", and keeps other escapes such
+// as \d as they are (Splunk's own rex examples write "\d+" inside quotes). So only a regex \\
+// (a literal backslash) needs doubling, and every " needs a backslash.
+function splStringLiteral(s) {
+  let out = '';
+  for (let i = 0; i < s.length; i += 1) {
+    const c = s[i];
+    if (c === '\\') {
+      const next = s[i + 1];
+      if (next === '\\') out += '\\\\\\\\';
+      else if (next === '"') out += '\\"';
+      else if (next === undefined) out += '\\\\';
+      else if (next === '\n') out += '\\n';
+      else out += `\\${next}`;
+      if (next !== undefined) i += 1;
+    } else if (c === '"') out += '\\"';
+    else if (c === '\n') out += '\\n';
+    else if (c === '\r') out += '\\r';
+    else if (c === '\t') out += '\\t';
+    else out += c;
+  }
+  return `"${out}"`;
+}
+
+// Escape the sed delimiter: every / that is not already escaped becomes \/.
+function sedEscapeSlash(s) {
+  let out = '';
+  for (let i = 0; i < s.length; i += 1) {
+    if (s[i] === '\\' && i + 1 < s.length) {
+      out += s[i] + s[i + 1];
+      i += 1;
+    } else out += s[i] === '/' ? '\\/' : s[i];
+  }
+  return out;
+}
+
+// The pattern as Python, Ansible, TextFSM and grep. opts: {pattern, flags, replace, replacement,
+// grepPcre (true when only grep -P matches like Python)}. Returns [{id, label, code, notes}].
+function regexCopyAs(opts) {
+  const pattern = opts.pattern || '';
+  const flags = (opts.flags || '').split('').filter((f) => PY_FLAG_NAMES[f]);
+  const replace = !!opts.replace;
+  const replacement = opts.replacement || '';
+  const groups = regexCaptureCount(pattern);
+  const out = [];
+
+  // Python
+  const pyFlags = flags.length ? `, flags=${flags.map((f) => PY_FLAG_NAMES[f]).join(' | ')}` : '';
+  const pyNotes = [];
+  let pyCode;
+  if (replace) {
+    pyCode = `import re\n\nresult = re.sub(${pyStringLiteral(pattern)}, ${pyStringLiteral(replacement)}, text${pyFlags})`;
+  } else {
+    pyCode = `import re\n\nmatches = re.findall(${pyStringLiteral(pattern)}, text${pyFlags})`;
+    if (groups === 1) pyNotes.push('With one group, findall returns that group\'s text, not the whole match.');
+    if (groups > 1) pyNotes.push(`With ${groups} groups, findall returns tuples of the groups. Use re.finditer(...) and m.group(0) for whole matches.`);
+  }
+  out.push({ id: 'python', label: 'Python', code: pyCode, notes: pyNotes });
+
+  // Ansible: the regex in a double-quoted Jinja string, the expression in a single-quoted YAML scalar.
+  // regex_* only read ignorecase and multiline, so s and x go into the pattern as (?s) / (?x).
+  const inline = flags.filter((f) => f === 's' || f === 'x').join('');
+  const ansiblePattern = inline ? `(?${inline})${pattern}` : pattern;
+  const kw = [];
+  if (flags.includes('i')) kw.push('ignorecase=true');
+  if (flags.includes('m')) kw.push('multiline=true');
+  const args = [jinjaStringLiteral(ansiblePattern)];
+  if (replace) args.push(jinjaStringLiteral(replacement));
+  args.push(...kw);
+  const expr = `{{ text | ${replace ? 'regex_replace' : 'regex_search'}(${args.join(', ')}) }}`;
+  const ansibleNotes = replace ? [] : ['regex_search gives the first match only (None when nothing matches); regex_findall gives every match.'];
+  if (inline) ansibleNotes.push(`regex_search and regex_replace only take ignorecase and multiline, so (?${inline}) was added to the pattern.`);
+  out.push({ id: 'ansible', label: 'Ansible', code: `msg: '${expr.replace(/'/g, "''")}'`, notes: ansibleNotes });
+
+  // TextFSM
+  const fsmNotes = [];
+  if (groups) fsmNotes.push(`The pattern has ${groups} capturing group${groups === 1 ? '' : 's'} of its own. In a Value, use (?:...) inside, or TextFSM captures the wrong text.`);
+  if (flags.length) fsmNotes.push('TextFSM has no flags: write them into the pattern (for example [Gg]i instead of the i flag).');
+  if (replace) fsmNotes.push('TextFSM only captures; it does not replace.');
+  out.push({ id: 'textfsm', label: 'TextFSM', code: `Value NAME (${pattern})`, notes: fsmNotes });
+
+  // Splunk SPL: PCRE, no flag options (inline flags instead), whole events (multi-line) by default.
+  const splFlags = flags.join('');
+  const splPattern = splFlags ? `(?${splFlags})${pattern}` : pattern;
+  const named = (pattern.match(/\(\?P?<(?![=!])/g) || []).length;
+  const splNotes = splFlags ? [`SPL has no flag options, so (?${splFlags}) was added to the pattern.`] : [];
+  if (replace) {
+    const sedNotes = [...splNotes];
+    let sedReplacement = replacement.replace(/\\g<(\d)>/g, '\\$1');
+    if (/\\g<\D/.test(sedReplacement)) sedNotes.push('sed mode has no named backreferences (\\g<name>): use \\1 to \\9.');
+    if (/\\(?:[1-9]\d|g<\d\d)/.test(replacement)) sedNotes.push('sed mode only has \\1 to \\9 (one digit).');
+    if (replacement.includes('&')) sedNotes.push('In sed, & may stand for the whole match: write \\& for a literal &.');
+    sedNotes.push('Replaces in the event text at search time; /g replaces every match (a number instead replaces only that match).');
+    out.push({ id: 'splunk_sed', label: 'Splunk (rex mode=sed)', code: `| rex field=_raw mode=sed ${splStringLiteral(`s/${sedEscapeSlash(splPattern)}/${sedEscapeSlash(sedReplacement)}/g`)}`, notes: sedNotes });
+  } else {
+    const rexNotes = [...splNotes];
+    if (!named) rexNotes.push('rex makes fields only from named groups, e.g. (?<intf>Gi\\S+): this pattern has none.');
+    else if (groups > named) rexNotes.push('Unnamed groups do not become fields; use (?:...) for groups you do not need.');
+    rexNotes.push('rex takes the first match in each event; add max_match=0 for every match (multivalue fields).');
+    out.push({ id: 'splunk_rex', label: 'Splunk (rex: extract fields)', code: `| rex field=_raw ${splStringLiteral(splPattern)}`, notes: rexNotes });
+    out.push({ id: 'splunk_regex', label: 'Splunk (regex: keep matching events)', code: `| regex _raw=${splStringLiteral(splPattern)}`, notes: ['Use _raw!="..." to drop the matching events instead.'] });
+  }
+
+  // grep
+  const grepNotes = [];
+  const grepFlags = [opts.grepPcre ? '-P' : '-E'];
+  if (flags.includes('i')) grepFlags.push('-i');
+  if (opts.grepPcre) grepNotes.push('Uses -P (PCRE): the portability check says grep -E does not match like Python.');
+  if (flags.includes('s') || flags.includes('x')) grepNotes.push('grep matches line by line and has no s or x flag (grep -P accepts (?x) in the pattern).');
+  if (/[\r\n]/.test(pattern)) grepNotes.push('grep reads each line of a multi-line pattern as a separate pattern.');
+  if (replace) grepNotes.push('grep only finds lines; to replace, use sed -E (with \\1 for groups).');
+  out.push({ id: 'grep', label: 'grep', code: `grep ${grepFlags.join(' ')} ${shellQuote(pattern)} file.txt`, notes: grepNotes });
+  return out;
+}
+
+// --- end Regex Copy as
 
 // ---- Regex explanation (Python re syntax) -----------------------------------------------
 
@@ -1797,9 +1955,34 @@ function attachHoverFeatures(tool, inputs, outputEl) {
       usageKeys = usage.keys.map((k) => ({ ...k, start: toUnit(k.start), end: toUnit(k.end) }));
       varsOverlay.render(rangesToHtml(text, usageKeys.map((k) => ({ start: k.start, end: k.end, cls: k.used ? 'var-used' : 'var-unused' }))));
     };
+    // Live check of the Variables box: a JSON error is marked as you type; a YAML error is
+    // marked from the server's variables_error after each preview. Valid again -> used/unused marks.
+    const varsMsg = document.createElement('div');
+    varsMsg.className = 'http-json-status j2-vars-status';
+    varsMsg.hidden = true;
+    inputs.variables.closest('.overlay-editor').after(varsMsg);
+    const showVarsError = (err) => {
+      if (!err) {
+        varsMsg.hidden = true;
+        return false;
+      }
+      varsMsg.hidden = false;
+      varsMsg.className = 'http-json-status invalid j2-vars-status';
+      varsMsg.textContent = `\u2717 Line ${err.line}, column ${err.col}: ${err.message}`;
+      varsOverlay.render(rangesToHtml(inputs.variables.value, [{ start: err.start, end: Math.max(err.end, err.start + 1), cls: 'ov-error' }]));
+      return true;
+    };
+    const liveVarsCheck = () => {
+      const result = j2VariablesCheck(inputs.variables.value, inputs.variables_format.value);
+      if (result.state === 'invalid') return showVarsError(result);
+      if (result.state === 'valid') varsMsg.hidden = true;
+      return false;
+    };
     inputs.variables.addEventListener('input', () => {
       usageKeys = [];
+      liveVarsCheck();
     });
+    inputs.variables_format.addEventListener('change', liveVarsCheck);
     attachTextareaHover(inputs.variables, (index) => {
       const key = usageKeys.find((k) => index >= k.start && index < k.end);
       if (!key) return null;
@@ -1851,7 +2034,7 @@ function attachHoverFeatures(tool, inputs, outputEl) {
       let body = '';
       if (r.kind === 'context') {
         body = `<div>From your variables: <code>${escapeTip(jinjaValuePreview(r.value))}</code></div>`;
-        if (r.value === undefined) body = '<div class="tip-error">Not found in your variables (renders empty in NetBox mode, fails otherwise).</div>';
+        if (r.value === undefined) body = '<div class="tip-error">Not found in your variables (fails with StrictUndefined and in Ansible; renders empty in NetBox and with Undefined).</div>';
       } else if (r.kind === 'loop') {
         const line = lineAt(r.loop.opener.start);
         const example = r.value === undefined
@@ -1866,7 +2049,7 @@ function attachHoverFeatures(tool, inputs, outputEl) {
       } else if (r.kind === 'param') {
         body = '<div>A macro parameter.</div>';
       } else {
-        const netbox = inputs.netbox_mode && inputs.netbox_mode.checked && ['circuits', 'core', 'dcim', 'extras', 'ipam', 'tenancy', 'users', 'virtualization', 'vpn', 'wireless', 'device', 'virtualmachine'].includes(token.path[0]);
+        const netbox = j2Mode(inputs) === 'netbox' && ['circuits', 'core', 'dcim', 'extras', 'ipam', 'tenancy', 'users', 'virtualization', 'vpn', 'wireless', 'device', 'virtualmachine'].includes(token.path[0]);
         body = netbox
           ? '<div class="tip-note">Supplied by NetBox when the template renders there; not available in this tool.</div>'
           : '<div class="tip-error">Not in your variables.</div>';
@@ -1880,7 +2063,10 @@ function attachHoverFeatures(tool, inputs, outputEl) {
       if (!info) {
         return `<div class="regex-tip-title"><code>${escapeTip(token.name)}</code></div><div class="tip-error">Unknown ${isFilter ? 'filter' : 'test'}: Jinja will fail with "No ${isFilter ? 'filter' : 'test'} named '${escapeTip(token.name)}'".</div>`;
       }
-      return `<div class="regex-tip-title"><code>${isFilter ? '| ' : 'is '}${escapeTip(token.name)}${escapeTip(info.signature)}</code></div><div>${escapeTip(info.doc)}</div>`;
+      const ansibleNote = info.ansible && j2Mode(inputs) !== 'ansible'
+        ? `<div class="tip-error">Ansible only: choose Render as: Ansible to use it (plain Jinja2 fails with "No ${isFilter ? 'filter' : 'test'} named").</div>`
+        : '';
+      return `<div class="regex-tip-title"><code>${isFilter ? '| ' : 'is '}${escapeTip(token.name)}${escapeTip(info.signature)}</code></div><div>${escapeTip(info.doc)}</div>${ansibleNote}`;
     };
 
     attachTextareaHover(template, (index) => {
@@ -1936,7 +2122,21 @@ function attachHoverFeatures(tool, inputs, outputEl) {
       lastContext = data && data.context && typeof data.context === 'object' ? data.context : null;
       usageNow = data && data.usage;
       renderUsage(usageNow);
-      renderCheck(data && data.inspect);
+      const varsError = data && data.variables_error;
+      // JSON: the browser's own check (with its hints) wins; YAML is only checked by the server.
+      if (varsError && inputs.variables_format.value !== 'json') {
+        const text = inputs.variables.value;
+        const start = j2IndexOf(text, varsError.line, varsError.col);
+        showVarsError({ ...varsError, start, end: start + 1 });
+      } else if (!liveVarsCheck()) {
+        varsMsg.hidden = true;
+      }
+      if (data && !data.ok && !data.inspect && data.error_line) {
+        // Compile errors: no variables check, but the error line is still one click away.
+        renderCheck({ missing: [], probe_error: { line: data.error_line, message: String(data.error || '').split('\n')[0].replace(/^Line \d+: /, '') } });
+      } else {
+        renderCheck(data && data.inspect);
+      }
       if (!data || !data.ok || !Array.isArray(data.segments)) return;
       outputEl.innerHTML = data.segments
         .map(([line, text, ordinal]) => {
@@ -1983,7 +2183,7 @@ function attachHoverFeatures(tool, inputs, outputEl) {
 
     // --- ntc-templates loader --------------------------------------------------------
     const ntcRow = document.createElement('div');
-    ntcRow.className = 'live-preview-controls netbox-controls ntc-controls';
+    ntcRow.className = 'live-preview-controls ntc-controls';
     ntcRow.innerHTML = `
       <span class="ntc-label">ntc-templates</span>
       <select class="ntc-platform" aria-label="Platform"><option value="">Platform…</option></select>
@@ -2117,6 +2317,12 @@ function attachHoverFeatures(tool, inputs, outputEl) {
     // Draw the Text box layer: captured Values coloured, unmatched lines greyed, and an optional focus.
     const renderInput = (focus = {}) => {
       const text = textBox.value;
+      if (last && !last.ok && Number.isInteger(last.input_index)) {
+        // -> Error: mark the input line where the template stopped.
+        const lines = text.split('\n');
+        overlay.render(lines.map((l, idx) => (idx === last.input_index ? `<span class="ov-error">${escapeHtml(l) || ' '}</span>` : escapeHtml(l))).join('\n'));
+        return;
+      }
       if (!last || !last.ok) {
         overlay.plain();
         return;
@@ -2225,6 +2431,9 @@ function attachHoverFeatures(tool, inputs, outputEl) {
         items.push({ level: 'error', line: last.error_line, text: last.error });
       } else if (last && last.check) {
         const c = last.check;
+        if ((c.no_records || []).length) {
+          items.push({ level: 'warn', text: `No records. ${c.no_records.join(' ')}` });
+        }
         if (c.unused_values.length) items.push({ level: 'warn', line: (scanFor().values[c.unused_values[0]] || {}).line, text: `Values declared but used in no rule: ${c.unused_values.join(', ')}` });
         if (c.unreachable_states.length) items.push({ level: 'warn', line: (scanFor().states[c.unreachable_states[0]] || {}).line, text: `States no rule ever jumps to: ${c.unreachable_states.join(', ')}` });
         if (c.unmatched_rules.length) {
@@ -2240,7 +2449,9 @@ function attachHoverFeatures(tool, inputs, outputEl) {
           const at = c.dropped_records.slice(0, 5).map((d) => d.line + 1).join(', ');
           items.push({ level: 'warn', text: `${c.dropped_records.length} record${c.dropped_records.length === 1 ? '' : 's'} dropped because Required ${req} was empty (at input line ${at}).` });
         }
-        const unmatched = textBox.value.split('\n').filter((l, i) => l.trim() && !byLine.has(i)).length;
+        const limit = last.trace_truncated ? last.trace_limit : Infinity;
+        const unmatched = textBox.value.split('\n').filter((l, i) => i < limit && l.trim() && !byLine.has(i)).length;
+        if (last.trace_truncated) items.push({ level: 'warn', text: `Large input: hover, highlights and this check cover the first ${Number(last.trace_limit).toLocaleString()} input lines only. All lines were parsed.` });
         if (unmatched) items.push({ level: 'ok', text: `${unmatched} input line${unmatched === 1 ? '' : 's'} matched no rule (greyed in the Text box). Usually headers or lines you don't need.` });
         if (!items.some((i) => i.level !== 'ok')) {
           items.unshift({ level: 'ok', text: c.unmatched_rules.length
@@ -2476,9 +2687,9 @@ const toolAbout = {
   jinja2: {
     what: 'Jinja2 is a text template engine: plain text with {{ variables }}, {% loops %} and {% if %} blocks, filled in from structured data.',
     usedIn: [
-      'Ansible: the template module, and every {{ }} expression in playbooks and inventories',
-      'NetBox: config templates and export templates',
-      'Nornir (nornir_jinja2), Salt and many in-house Python scripts',
+      'Python scripts: jinja2.Environment(...).from_string(...).render(...), Nornir (nornir_jinja2), Salt (Render as: Python)',
+      'Ansible: the template module, and every {{ }} expression in playbooks and inventories (Render as: Ansible)',
+      'NetBox: config templates and export templates (Render as: NetBox)',
       'Network vendors’ and DevOps tools that generate configs or reports from data'
     ],
     tasks: [
@@ -2495,7 +2706,8 @@ const toolAbout = {
       'Ansible filters: regex_search, regex_replace, regex_findall',
       'Device CLI: "show run | include", BGP AS-path access-lists and community lists (Cisco IOS regex is simpler than Python’s: see the portability check)',
       'Linux: grep, sed and awk (POSIX flavours; grep -P is close to Python)',
-      'Log tools (syslog filters, Splunk, Graylog) and editors’ search and replace'
+      'Splunk SPL: rex (extract fields with named groups), regex (filter events), eval match() and replace(): PCRE, see the portability check and Copy as',
+      'Log tools (syslog filters, Graylog) and editors’ search and replace'
     ],
     tasks: [
       'Pull interface names, IPs, MACs or serials out of CLI output',
@@ -2773,7 +2985,19 @@ const toolCheatsheetRows = {
     ["Convert", "tojson", "Value as JSON (quotes, lists, null); escapes ' as \\u0027", "{{ ntp_servers | tojson }}"],
     ["Macro", "{% macro f(a) %}...{% endmacro %}", "Reusable block; call it like a function", "{% macro desc(t) %}description {{ t | upper }}{% endmacro %}{{ desc(\"uplink\") }}"],
     ["Whitespace", "{%- ... -%} / {{- ... -}}", "Remove whitespace and newlines before / after the tag", "{%- for x in y -%}"],
-    ["Whitespace", "trim_blocks", "Normal mode drops the newline after a block tag; NetBox mode keeps it", "{% if x %}\\n...{% endif %}"],
+    ["Whitespace", "trim_blocks", "Drops the newline after a block tag. On by default in Python mode and Ansible; off in NetBox", "{% if x %}\\n...{% endif %}"],
+    ["Whitespace", "lstrip_blocks", "Strips spaces before a block tag on its line. On by default in Python mode; off in Ansible and NetBox", "  {% if x %}"],
+    ["Python", "Environment(trim_blocks=True, ...)", "Render as: Python shows the Python code for the options you pick", "env.from_string(text).render(**variables)"],
+    ["Python", "undefined=StrictUndefined", "A missing variable is an error (default here). Undefined renders it empty", "{{ missing }}"],
+    ["Python", "{% do l.append(x) %}", "Needs the 'do' extension (Python options: ext do)", "{% set l = [] %}{% do l.append(1) %}{{ l }}"],
+    ["Python", "{% break %} / {% continue %}", "Needs the 'loopcontrols' extension", "{% for i in interfaces %}{% if not i.enabled %}{% break %}{% endif %}{{ i.name }} {% endfor %}"],
+    ["Ansible", "foo.bar | default(x)", "Works even when foo is missing (Render as: Ansible)", "{{ snmp.community | default(\"public\") }}"],
+    ["Ansible", "to_nice_yaml / to_nice_json", "Data as YAML / JSON (indent 4; JSON keys sorted)", "{{ interfaces[0] | to_nice_yaml }}"],
+    ["Ansible", "regex_replace(\"re\", \"\\\\1\")", "Regex replace; backreferences are \\1, not $1", "{{ interfaces[0].name | regex_replace(\"GigabitEthernet\", \"Gi\") }}"],
+    ["Ansible", "regex_search / regex_findall", "First match (None if none) / every match", "{{ interfaces[0].name | regex_search(\"[0-9/]+\") }}"],
+    ["Ansible", "combine(d, recursive=true)", "Merge dicts; later ones win", "{{ {\"a\": 1} | combine({\"b\": 2}) }}"],
+    ["Ansible", "dict2items / items2dict", "Dict to [{key, value}] and back", "{{ {\"a\": 1} | dict2items }}"],
+    ["Ansible", "ipaddr(\"network\") ...", "Subset: address, network, netmask, prefix, broadcast; ipv4 / ipv6", "{{ \"10.1.2.3/24\" | ipaddr(\"network\") }}"],
     ["Raw", "{% raw %}...{% endraw %}", "Output Jinja syntax literally", "{% raw %}{{ not rendered }}{% endraw %}"],
     ["NetBox", "\"NAME\" | env", "Environment variable, only if allowed by JINJA_ENVIRONMENT_PARAMS (None here)", "{{ \"SITE_CODE\" | env }}"],
     ["NetBox", "device / virtualmachine", "Set by NetBox when rendering a device / VM config: the real object, not a dict", "{{ device.name }}"],
@@ -3142,37 +3366,180 @@ function inputValue(el) {
   return el.type === 'checkbox' ? el.checked : el.value;
 }
 
-// J2 Renderer: opt-in NetBox mode. Ticking it swaps in the NetBox sample (device + IPAM data) and
-// renders the way NetBox does. Unticking it restores the default sample. Edited content is only
-// replaced after confirmation. With the box unticked, rendering is unchanged.
-function j2SampleVars(inputs, format) {
-  return inputs.netbox_mode && inputs.netbox_mode.checked ? j2NetboxSample[format] : j2FallbackVars[format];
+// --- J2 Renderer helpers (pure; tests/test_j2_frontend.py runs them with Node) ---------------
+
+// Python options with the defaults this tool uses (they match the old behaviour).
+const J2_PYTHON_DEFAULTS = { trim_blocks: true, lstrip_blocks: true, keep_trailing_newline: false, undefined: 'strict', extensions: [] };
+const J2_UNDEFINED_CLASSES = { strict: 'StrictUndefined', default: null, chainable: 'ChainableUndefined' };
+const J2_EXTENSION_PATHS = { do: 'jinja2.ext.do', loopcontrols: 'jinja2.ext.loopcontrols' };
+
+// The Python code that renders the same way: only arguments that differ from Environment()'s
+// own defaults are listed.
+function j2PythonSnippet(options) {
+  const opts = { ...J2_PYTHON_DEFAULTS, ...(options || {}) };
+  const imports = ['Environment'];
+  const args = [];
+  if (opts.trim_blocks) args.push('trim_blocks=True');
+  if (opts.lstrip_blocks) args.push('lstrip_blocks=True');
+  if (opts.keep_trailing_newline) args.push('keep_trailing_newline=True');
+  const undefinedClass = J2_UNDEFINED_CLASSES[opts.undefined];
+  if (undefinedClass) {
+    imports.push(undefinedClass);
+    args.push(`undefined=${undefinedClass}`);
+  }
+  const exts = (opts.extensions || []).filter((e) => J2_EXTENSION_PATHS[e]).map((e) => `"${J2_EXTENSION_PATHS[e]}"`);
+  if (exts.length) args.push(`extensions=[${exts.join(', ')}]`);
+  const env = args.length ? `env = Environment(\n${args.map((a) => `    ${a},`).join('\n')}\n)` : 'env = Environment()';
+  return `from jinja2 import ${imports.join(', ')}\n\n${env}\noutput = env.from_string(template_text).render(**variables)\n`;
 }
 
-function attachNetboxControls(tool, inputs, panel) {
+// Live check of the Variables box. JSON is checked here (no server call); YAML is checked by the
+// server, which returns variables_error {line, col, message}.
+function j2VariablesCheck(text, format) {
+  if (format !== 'json') return { state: 'unchecked' };
+  const json = checkJsonPayload(text);
+  if (json.state === 'empty') return { state: 'valid' };
+  if (json.state === 'invalid') return { state: 'invalid', start: json.start, end: json.end, line: json.line, col: json.col, message: `${json.message}${json.hint ? ` ${json.hint}` : ''}` };
+  const v = json.value;
+  if (v === null || typeof v !== 'object' || Array.isArray(v)) {
+    const kind = Array.isArray(v) ? 'a list' : v === null ? 'null' : typeof v === 'string' ? 'a string' : typeof v === 'number' ? 'a number' : 'true/false';
+    if (v === null) return { state: 'valid' };
+    return { state: 'invalid', start: 0, end: Math.max(1, text.trimEnd().length), line: 1, col: 1, message: `Variables must be key: value pairs at the top level; got ${kind}.` };
+  }
+  return { state: 'valid' };
+}
+
+// Index of line/column (1-based) in text, for marking a server-reported YAML error.
+function j2IndexOf(text, line, col) {
+  const lines = text.split('\n');
+  let index = 0;
+  for (let i = 0; i < line - 1 && i < lines.length; i += 1) index += lines[i].length + 1;
+  return Math.min(text.length, index + Math.max(0, col - 1));
+}
+
+// --- end J2 Renderer helpers
+
+// J2 Renderer: "Render as" Python (default), Ansible or NetBox. Choosing NetBox swaps in the NetBox
+// sample (device + IPAM data); leaving it restores the default sample. Edited content is only
+// replaced after confirmation. Python options and the Python-equivalent box show in Python mode.
+function j2Mode(inputs) {
+  return (inputs.render_mode && inputs.render_mode.value) || 'python';
+}
+
+function j2SampleVars(inputs, format) {
+  return j2Mode(inputs) === 'netbox' ? j2NetboxSample[format] : j2FallbackVars[format];
+}
+
+function j2CurrentOptions(inputs) {
+  return {
+    trim_blocks: inputs.trim_blocks.checked,
+    lstrip_blocks: inputs.lstrip_blocks.checked,
+    keep_trailing_newline: inputs.keep_trailing_newline.checked,
+    undefined: inputs.undefined.value,
+    extensions: ['do', 'loopcontrols'].filter((e) => inputs[`ext_${e}`].checked)
+  };
+}
+
+const J2_MODE_HINTS = {
+  python: 'Renders like jinja2 in a Python script, with the options below. The matching Python code is under the output.',
+  ansible: 'Renders like ansible.builtin.template: trim_blocks on, lstrip_blocks off, trailing newline kept, Ansible filters (subset).',
+  netbox: 'NetBox sample loaded; rendering like NetBox 4.7.4 (sandboxed, no whitespace trimming, missing variables render empty).'
+};
+
+function attachJ2ModeControls(tool, inputs, panel) {
   const row = document.createElement('div');
-  row.className = 'live-preview-controls netbox-controls';
-
-  const label = document.createElement('label');
-  label.className = 'live-preview-toggle';
-  label.title = 'Loads a NetBox-style sample (device, interfaces, IPAM) and renders like NetBox 4.7.4: sandboxed, no trim_blocks/lstrip_blocks, missing variables render empty, line numbers in errors.';
-  const toggle = document.createElement('input');
-  toggle.type = 'checkbox';
-  toggle.checked = false;
-  const labelText = document.createElement('span');
-  labelText.textContent = 'NetBox mode';
-  label.appendChild(toggle);
-  label.appendChild(labelText);
-  inputs.netbox_mode = toggle;
-
+  row.className = 'live-preview-controls j2-mode-controls';
+  const modeLabel = document.createElement('label');
+  modeLabel.className = 'j2-mode-label';
+  modeLabel.innerHTML = '<span>Render as</span>';
+  const select = document.createElement('select');
+  select.className = 'j2-mode-select';
+  [['python', 'Python (Jinja2)'], ['ansible', 'Ansible'], ['netbox', 'NetBox']].forEach(([value, text]) => {
+    const opt = document.createElement('option');
+    opt.value = value;
+    opt.textContent = text;
+    select.appendChild(opt);
+  });
+  modeLabel.appendChild(select);
+  inputs.render_mode = select;
   const hint = document.createElement('span');
   hint.className = 'live-preview-status';
-  const setHint = () => {
-    hint.textContent = toggle.checked
-      ? 'NetBox sample loaded; rendering like NetBox (sandboxed, no whitespace trimming).'
-      : 'Off: standard rendering.';
+  row.append(modeLabel, hint);
+
+  // Python options (sent in every mode; the server only uses them in Python mode).
+  const optionsRow = document.createElement('div');
+  optionsRow.className = 'live-preview-controls j2-python-options';
+  const addCheck = (key, text, checked, title) => {
+    const label = document.createElement('label');
+    label.className = 'live-preview-toggle';
+    label.title = title;
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.checked = checked;
+    const span = document.createElement('span');
+    span.innerHTML = text;
+    label.append(box, span);
+    optionsRow.appendChild(label);
+    inputs[key] = box;
   };
-  setHint();
+  addCheck('trim_blocks', '<code>trim_blocks</code>', true, 'Remove the first newline after a block tag ({% ... %}).');
+  addCheck('lstrip_blocks', '<code>lstrip_blocks</code>', true, 'Strip spaces and tabs from the start of a line up to a block tag.');
+  addCheck('keep_trailing_newline', '<code>keep_trailing_newline</code>', false, 'Keep the newline at the end of the template (Jinja removes one by default).');
+  const undefinedLabel = document.createElement('label');
+  undefinedLabel.className = 'j2-mode-label';
+  undefinedLabel.title = 'What a missing variable does: strict = error, default = renders empty, chainable = a.b.c of a missing a renders empty.';
+  undefinedLabel.innerHTML = '<span><code>undefined</code></span>';
+  const undefinedSelect = document.createElement('select');
+  [['strict', 'StrictUndefined'], ['default', 'Undefined (empty)'], ['chainable', 'ChainableUndefined']].forEach(([value, text]) => {
+    const opt = document.createElement('option');
+    opt.value = value;
+    opt.textContent = text;
+    undefinedSelect.appendChild(opt);
+  });
+  undefinedLabel.appendChild(undefinedSelect);
+  optionsRow.appendChild(undefinedLabel);
+  inputs.undefined = undefinedSelect;
+  addCheck('ext_do', 'ext <code>do</code>', false, 'jinja2.ext.do: {% do list.append(x) %}');
+  addCheck('ext_loopcontrols', 'ext <code>loopcontrols</code>', false, 'jinja2.ext.loopcontrols: {% break %} and {% continue %}');
+
+  // Python equivalent / mode notes (same design as the HTTP tester's curl box).
+  const codeBox = document.createElement('div');
+  codeBox.className = 'http-curl j2-python-code';
+  codeBox.innerHTML = `
+    <div class="http-curl-head">
+      <h3>Python equivalent</h3>
+      <span class="http-curl-sub">updates with the options</span>
+      <button type="button" class="http-mini-btn http-curl-copy" title="Copy the Python code">Copy</button>
+    </div>
+    <pre class="http-curl-cmd"></pre>
+    <p class="http-curl-foot"></p>`;
+  const codeTitle = codeBox.querySelector('h3');
+  const codeSub = codeBox.querySelector('.http-curl-sub');
+  const codePre = codeBox.querySelector('pre');
+  const codeFoot = codeBox.querySelector('.http-curl-foot');
+  const copyBtn = codeBox.querySelector('.http-curl-copy');
+  copyBtn.addEventListener('click', () => copyWithFeedback(copyBtn, codePre.textContent));
+
+  const refresh = () => {
+    const mode = j2Mode(inputs);
+    hint.textContent = J2_MODE_HINTS[mode];
+    optionsRow.hidden = mode !== 'python';
+    codeBox.hidden = mode === 'netbox';
+    if (mode === 'python') {
+      codeTitle.textContent = 'Python equivalent';
+      codeSub.textContent = 'updates with the options';
+      copyBtn.hidden = false;
+      codePre.hidden = false;
+      codePre.textContent = j2PythonSnippet(j2CurrentOptions(inputs));
+      codeFoot.textContent = 'range() over 100,000 items is refused here (sandbox); a plain Environment in your script allows it.';
+    } else if (mode === 'ansible') {
+      codeTitle.textContent = 'Ansible';
+      codeSub.textContent = 'ansible.builtin.template';
+      copyBtn.hidden = true;
+      codePre.hidden = true;
+      codeFoot.innerHTML = '<code>ansible.builtin.template</code> renders with <code>trim_blocks: true</code>, <code>lstrip_blocks: false</code>, and <code>foo.bar | default(x)</code> works when <code>foo</code> is missing. Filters available here: Jinja2\'s, plus a subset of Ansible\'s (to_nice_yaml, to_nice_json, regex_*, combine, dict2items, ipaddr, ...).';
+    }
+  };
 
   const defaultTemplate = (tool.fields.find((f) => f.key === 'template') || {}).value || '';
   const knownTemplates = [defaultTemplate, j2NetboxSample.template];
@@ -3184,20 +3551,28 @@ function attachNetboxControls(tool, inputs, panel) {
     return (!tpl.trim() || knownTemplates.includes(tpl)) && (!vars.trim() || knownVars.includes(vars));
   };
 
-  toggle.addEventListener('change', () => {
-    setHint();
-    if (!isPristine() && !window.confirm('Replace the template and variables with the ' + (toggle.checked ? 'NetBox' : 'default') + ' sample? Your edits will be lost.')) {
+  let previousMode = select.value;
+  select.addEventListener('change', () => {
+    const mode = select.value;
+    const wasNetbox = previousMode === 'netbox';
+    previousMode = mode;
+    refresh();
+    if ((mode === 'netbox') === wasNetbox) return; // only NetBox has its own sample
+    if (!isPristine() && !window.confirm('Replace the template and variables with the ' + (mode === 'netbox' ? 'NetBox' : 'default') + ' sample? Your edits will be lost.')) {
       return;
     }
-    inputs.template.value = toggle.checked ? j2NetboxSample.template : defaultTemplate;
+    inputs.template.value = mode === 'netbox' ? j2NetboxSample.template : defaultTemplate;
     inputs.variables.value = j2SampleVars(inputs, inputs.variables_format.value);
     inputs.template.dispatchEvent(new Event('input'));
     inputs.variables.dispatchEvent(new Event('input'));
   });
+  optionsRow.addEventListener('change', refresh);
 
-  row.appendChild(label);
-  row.appendChild(hint);
-  panel.querySelector('.grid').before(row);
+  refresh();
+  const grid = panel.querySelector('.grid');
+  grid.before(row);
+  grid.before(optionsRow);
+  panel.appendChild(codeBox);
 }
 
 const autoPreviewConfigs = {
@@ -3242,11 +3617,10 @@ function formatAutoPreviewOutput(toolId, data) {
     return `${data.result || ''}`;
   }
   if (toolId === 'textfsm') {
-    return pretty({
-      headers: data.headers,
-      record_count: (data.records || []).length,
-      records: data.records || []
-    });
+    // The server sends headers + rows only; records are built here (smaller responses).
+    const headers = data.headers || [];
+    const records = (data.rows || []).map((row) => Object.fromEntries(headers.map((h, i) => [h, row[i]])));
+    return pretty({ headers, record_count: records.length, records });
   }
   if (toolId === 'ttp') {
     return pretty(data.result);
@@ -3258,8 +3632,9 @@ function formatAutoPreviewOutput(toolId, data) {
       return item;
     });
     const summary = pretty({ count: data.count, truncated: data.truncated || undefined, matches });
+    const note = data.replacement_hint ? `Note: ${data.replacement_hint}\n\n` : '';
     if (typeof data.replaced === 'string') {
-      return `Replaced text (${data.replace_count} substitution${data.replace_count === 1 ? '' : 's'}):\n${data.replaced}\n\nMatches:\n${summary}`;
+      return `${note}Replaced text (${data.replace_count} substitution${data.replace_count === 1 ? '' : 's'}):\n${data.replaced}\n\nMatches:\n${summary}`;
     }
     return summary;
   }
@@ -3333,6 +3708,7 @@ function attachAutoPreview(tool, inputs, outputEl, panel) {
       if (reqId !== activeRequestId) return;
       status.textContent = `Preview failed: ${err}`;
       status.classList.add('error');
+      showOutput(outputEl, `Preview failed: ${err}`, true); // never leave the last good render showing
     }
   };
 
@@ -4469,7 +4845,7 @@ function init() {
       attachPythonLintPreview(tool, inputs, panel);
     }
     if (tool.id === 'jinja2') {
-      attachNetboxControls(tool, inputs, panel);
+      attachJ2ModeControls(tool, inputs, panel);
       const fmtSelect = inputs.variables_format;
       const varsInput = inputs.variables;
       fmtSelect.dataset.prevFormat = fmtSelect.value;
@@ -4780,6 +5156,56 @@ function init() {
         }
       });
       optionsRow.after(explainBox);
+
+      // "Copy as": the pattern for Python, Ansible, TextFSM and grep (same design as the curl box).
+      const copyBox = document.createElement('div');
+      copyBox.className = 'http-curl regex-copy-as';
+      copyBox.innerHTML = `
+        <div class="http-curl-head">
+          <h3>Copy as</h3>
+          <span class="http-curl-sub">updates as you type</span>
+        </div>
+        <div class="rx-copy-rows"></div>`;
+      const copyRows = copyBox.querySelector('.rx-copy-rows');
+      panel.querySelector('.actions').before(copyBox); // after the quick reference, before Run
+      let lastPortability = null;
+      let copyItems = [];
+      const refreshCopyAs = () => {
+        if (!patternInput.value) {
+          copyBox.hidden = true;
+          return;
+        }
+        copyBox.hidden = false;
+        const grepE = (lastPortability || []).find((r) => r.id === 'grep_e');
+        const grepP = (lastPortability || []).find((r) => r.id === 'grep_p');
+        copyItems = regexCopyAs({
+          pattern: patternInput.value,
+          flags: flagsInput.value,
+          replace: replaceToggle.checked,
+          replacement: replaceInput.value,
+          grepPcre: !!(grepE && grepE.level === 'error' && grepP && grepP.level !== 'error')
+        });
+        copyRows.innerHTML = copyItems.map((item, n) => `
+          <div class="rx-copy-row">
+            <div class="rx-copy-head"><strong>${escapeHtml(item.label)}</strong>
+              <button type="button" class="http-mini-btn rx-copy-btn" data-n="${n}" title="Copy the ${escapeHtml(item.label)} version">Copy</button></div>
+            <pre class="http-curl-cmd">${escapeHtml(item.code)}</pre>
+            ${item.notes.length ? `<ul class="http-notes">${item.notes.map((t) => `<li class="info"><span class="http-note-icon" aria-hidden="true">i</span><span>${escapeHtml(t)}</span></li>`).join('')}</ul>` : ''}
+          </div>`).join('');
+      };
+      copyRows.addEventListener('click', (event) => {
+        const btn = event.target.closest && event.target.closest('.rx-copy-btn');
+        if (btn) copyWithFeedback(btn, copyItems[Number(btn.dataset.n)].code);
+      });
+      [patternInput, flagsInput, replaceInput].forEach((el) => el.addEventListener('input', refreshCopyAs));
+      replaceToggle.addEventListener('change', refreshCopyAs);
+      const previousRegexHook = toolResultHooks.regex;
+      toolResultHooks.regex = (data) => {
+        if (previousRegexHook) previousRegexHook(data);
+        lastPortability = (data && data.portability) || lastPortability;
+        refreshCopyAs();
+      };
+      refreshCopyAs();
 
       const patternEditor = patternInput.parentElement;
       const hoverLayer = document.createElement('pre');

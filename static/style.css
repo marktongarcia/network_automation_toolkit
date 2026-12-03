@@ -365,12 +365,52 @@ textarea {
   font-weight: 600;
 }
 
-.netbox-controls {
-  margin: 0 0 0.75rem;
+.j2-mode-controls {
+  margin: 0 0 0.5rem;
 }
 
-.netbox-controls input[type="checkbox"] {
+.j2-python-options {
+  margin: 0 0 0.75rem;
+  justify-content: flex-start;
+  gap: 0.4rem 1rem;
+}
+
+.j2-python-options[hidden] {
+  display: none;
+}
+
+.j2-mode-controls input[type="checkbox"],
+.j2-python-options input[type="checkbox"] {
   width: auto;
+}
+
+.j2-mode-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin: 0;
+  font-size: 0.88rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.j2-mode-label select {
+  width: auto;
+  padding: 0.25rem 0.5rem;
+}
+
+.j2-python-options code,
+.j2-python-code .http-curl-foot code {
+  font-size: 0.84rem;
+}
+
+.j2-python-code[hidden],
+.regex-copy-as[hidden] {
+  display: none;
+}
+
+.j2-vars-status {
+  margin-top: 0.35rem;
 }
 
 button.run {
@@ -1339,6 +1379,7 @@ button.run.ghost {
 /* TextFSM: ntc-templates loader, results table, input highlights. */
 .ntc-controls {
   justify-content: flex-start;
+  margin: 0 0 0.75rem;
 }
 
 .ntc-label {
@@ -1839,4 +1880,21 @@ button.run:disabled {
     grid-template-areas: "method" "url" "headers" "payload";
   }
 
+}
+
+/* Regex "Copy as" box */
+.regex-copy-as .rx-copy-row + .rx-copy-row {
+  margin-top: 0.6rem;
+}
+
+.rx-copy-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 0.45rem;
+  font-size: 0.88rem;
+}
+
+.regex-copy-as .http-curl-cmd {
+  margin-top: 0.3rem;
 }

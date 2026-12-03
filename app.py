@@ -25,8 +25,7 @@ import textfsm
 import xmltodict
 import yaml
 from flask import Flask, jsonify, render_template, request
-from jinja2 import BaseLoader, Environment, StrictUndefined, TemplateSyntaxError
-from jinja2.sandbox import SandboxedEnvironment
+from jinja2 import TemplateSyntaxError
 from jsonschema import ValidationError, validate
 from jsonschema.exceptions import best_match
 from jsonschema.validators import validator_for
@@ -35,6 +34,7 @@ from ttp import ttp
 
 import hover_trace
 import http_tools
+import j2_tools
 import regex_engine
 import textfsm_tools
 
@@ -239,20 +239,24 @@ def textfsm_parser():
     try:
         parser = hover_trace.TracingTextFSM(io.StringIO(template))
     except Exception as exc:
-        return jsonify({"ok": False, "error": f"Template error: {exc}", "error_line": textfsm_tools.error_line(str(exc))}), 400
+        message, line = textfsm_tools.template_error(str(exc), template)
+        return jsonify({"ok": False, "error": message, "error_line": line}), 400
     try:
         rows = parser.ParseText(raw_text)
     except Exception as exc:
-        return jsonify({"ok": False, "error": str(exc), "template_info": textfsm_tools.template_info(parser)}), 400
-    records = [dict(zip(parser.header, row)) for row in rows]
+        return jsonify({"ok": False, **textfsm_tools.parse_error(str(exc), parser),
+                        "template_info": textfsm_tools.template_info(parser)}), 400
+    # Only rows are sent (the page builds records from headers + rows), and the trace stops after
+    # hover_trace.TRACE_LIMIT input lines, so big inputs give a reasonable response size.
     return jsonify({
         "ok": True,
         "headers": parser.header,
         "rows": rows,
-        "records": records,
         "trace": parser.trace,
+        "trace_truncated": parser.trace_truncated,
+        "trace_limit": hover_trace.TRACE_LIMIT,
         "template_info": textfsm_tools.template_info(parser),
-        "check": textfsm_tools.template_check(parser, parser.trace, parser.dropped),
+        "check": textfsm_tools.template_check(parser, parser.trace, parser.dropped, len(rows)),
     })
 
 
@@ -447,130 +451,84 @@ def data_model_workbench():
         return error_response(str(exc))
 
 
-NETBOX_APP_LABELS = {
-    "circuits", "core", "dcim", "extras", "ipam", "tenancy", "users", "virtualization", "vpn", "wireless",
-}
-
-
-def netbox_env_filter(name):
-    """Stand-in for NetBox's `env` filter: no JINJA_ENVIRONMENT_PARAMS are allowed here, so it returns None."""
-    return None
-
-
-def netbox_template_line(exc: Exception):
-    """Return the template line number for a Jinja2 error, or None if it cannot be determined."""
-    if isinstance(exc, TemplateSyntaxError):
-        return exc.lineno
-    lines = [f.lineno for f in traceback.extract_tb(exc.__traceback__) if f.filename == "<template>"]
-    return lines[-1] if lines else None
-
-
-def render_netbox_mode(template_text: str, variables: Any) -> str:
-    """
-    Render the way NetBox 4.7.4 renders a config template with no environment_params
-    (utilities/jinja2.py: render_jinja2): SandboxedEnvironment, BaseLoader, default Undefined,
-    no trim_blocks/lstrip_blocks, autoescape off, NetBox default filters, CRLF -> LF.
-    The NetBox model context (dcim.Device, ipam.Prefix, ...) is not available.
-    """
-    if not isinstance(variables, dict):
-        raise ValueError(
-            f"NetBox mode needs variables to be a mapping (key: value) at the top level, got {type(variables).__name__}."
-        )
-    env = netbox_environment()
-    output = env.from_string(template_text).render(**variables)
-    return output.replace("\r\n", "\n")
-
-
-def netbox_environment():
-    env = SandboxedEnvironment(loader=BaseLoader())
-    env.filters["env"] = netbox_env_filter
-    return env
-
-
-def default_environment():
-    return Environment(undefined=StrictUndefined, trim_blocks=True, lstrip_blocks=True)
-
-
 _JINJA_REFERENCE = None
 
 
 @app.get("/api/jinja2/reference")
 def jinja2_reference():
-    """Filter and test docs for the template hover tooltips (NetBox's env filter included)."""
+    """Filter and test docs for the template hover tooltips (NetBox's env filter and the Ansible subset included)."""
     global _JINJA_REFERENCE
     if _JINJA_REFERENCE is None:
-        env = default_environment()
-        env.filters["env"] = netbox_env_filter
-        _JINJA_REFERENCE = hover_trace.jinja_reference(env)
-        _JINJA_REFERENCE["filters"]["env"]["doc"] = (
-            "NetBox only: the value of an environment variable, if its name is allowed by "
-            "JINJA_ENVIRONMENT_PARAMS. Returns None here."
-        )
+        _JINJA_REFERENCE = hover_trace.jinja_reference(j2_tools.build_environment("python"))
+        _JINJA_REFERENCE["filters"]["env"] = {
+            "signature": "",
+            "doc": "NetBox only: the value of an environment variable, if its name is allowed by "
+                   "JINJA_ENVIRONMENT_PARAMS. Returns None here.",
+        }
+        ansible = hover_trace.jinja_reference(j2_tools.build_environment("ansible"))
+        for kind in ("filters", "tests"):
+            for name, entry in ansible[kind].items():
+                if name not in _JINJA_REFERENCE[kind]:
+                    _JINJA_REFERENCE[kind][name] = {**entry, "doc": f"Ansible: {entry['doc']}".strip(), "ansible": True}
     return jsonify({"ok": True, **_JINJA_REFERENCE})
 
 
 @app.post("/api/jinja2")
 def jinja2_renderer():
+    """
+    Render a Jinja2 template. render_mode: "python" (default, with the options in
+    j2_tools.read_options), "ansible" or "netbox" (netbox_mode=true still means netbox).
+    Order: variables -> compile -> size-capped render -> variables check and hover mapping.
+    """
     payload = request.get_json(silent=True) or {}
     template_text = payload.get("template", "")
     vars_text = payload.get("variables", "{}")
     vars_format = payload.get("variables_format", "json")
+    mode = j2_tools.read_mode(payload)
+    options = j2_tools.read_options(payload) if mode == "python" else None
+    about = {"render_mode": mode, "options": options}
 
     if not template_text.strip():
         return error_response("Template is required.")
 
-    if payload.get("netbox_mode") in (True, "true", "on", "1"):
-        try:
-            variables = parse_structured_input(vars_format, vars_text)
-        except Exception as exc:
-            return error_response(f"Variables ({vars_format}): {exc}")
-        inspection = usage = None
-        try:
-            variables = {} if variables is None else variables
-            netbox_names = NETBOX_APP_LABELS | {"device", "virtualmachine"}
-            inspection = hover_trace.inspect_template(netbox_environment(), template_text, variables, netbox_names)
-            usage = hover_trace.variable_usage(netbox_environment(), template_text, variables, vars_text)
-            rendered = render_netbox_mode(template_text, variables)
-            segments = hover_trace.jinja_segments(
-                netbox_environment(), template_text, variables, rendered, lambda out: out.replace("\r\n", "\n")
-            )
-            return jsonify({"ok": True, "result": rendered, "segments": segments, "inspect": inspection,
-                            "usage": usage, "context": variables})
-        except Exception as exc:
-            line = netbox_template_line(exc)
-            where = f"Template line {line}: " if line else ""
-            hint = ""
-            app_label = re.fullmatch(r"'(\w+)' is undefined", str(exc))
-            if app_label and app_label.group(1) in NETBOX_APP_LABELS:
-                hint = (
-                    f"\n\nHint: '{app_label.group(1)}' is a NetBox model namespace (e.g. ipam.Prefix.objects...). "
-                    "The template queries the NetBox database, which is not available here. "
-                    "Pass the data in as variables instead, or test this template inside NetBox."
-                )
-            return jsonify({"ok": False, "error": f"{where}{type(exc).__name__}: {exc}{hint}",
-                            "inspect": inspection, "usage": usage,
-                            "context": variables if isinstance(variables, dict) else None}), 400
+    try:
+        variables = j2_tools.parse_variables(vars_format, vars_text)
+    except j2_tools.VariablesError as exc:
+        return jsonify({"ok": False, "error": str(exc), "variables_error": exc.location, **about}), 400
 
+    env = j2_tools.build_environment(mode, options)
     try:
-        variables = parse_structured_input(vars_format, vars_text)
-        if variables is None:
-            variables = {}
-    except Exception as exc:
-        return error_response(str(exc))
-    # The variables check uses a lenient test render, so it lists every problem, not just the first.
-    lenient = Environment(trim_blocks=True, lstrip_blocks=True)
-    inspection = hover_trace.inspect_template(lenient, template_text, variables)
-    usage = hover_trace.variable_usage(lenient, template_text, variables, vars_text)
-    try:
-        env = default_environment()
         template = env.from_string(template_text)
-        rendered = template.render(**variables)
-        segments = hover_trace.jinja_segments(default_environment(), template_text, variables, rendered)
-        return jsonify({"ok": True, "result": rendered, "segments": segments, "inspect": inspection,
-                        "usage": usage, "context": variables})
+    except TemplateSyntaxError as exc:
+        message, line = j2_tools.error_message(exc, mode, options)
+        return jsonify({"ok": False, "error": message, "error_line": line, **about}), 400
+
+    netbox_names = j2_tools.NETBOX_NAMES if mode == "netbox" else ()
+    lenient = j2_tools.build_environment(mode, options, lenient=True)
+    post = j2_tools.postprocess(mode)
+    try:
+        rendered = j2_tools.render_capped(template, variables)
+        if post:
+            rendered = post(rendered)
+    except j2_tools.OutputTooLarge as exc:
+        # The checks below render the template again, so they are skipped.
+        return jsonify({"ok": False, "error": str(exc), "error_line": None, **about}), 400
     except Exception as exc:
-        return jsonify({"ok": False, "error": str(exc), "inspect": inspection, "usage": usage,
-                        "context": variables if isinstance(variables, dict) else None}), 400
+        message, line = j2_tools.error_message(exc, mode, options)
+        # The check box needs probe_error, and lists every undefined value, not just the first.
+        inspection = hover_trace.inspect_template(lenient, template_text, variables, netbox_names)
+        usage = hover_trace.variable_usage(lenient, template_text, variables, vars_text)
+        return jsonify({"ok": False, "error": message, "error_line": line, "inspect": inspection,
+                        "usage": usage, "context": variables, **about}), 400
+
+    inspection = hover_trace.inspect_template(lenient, template_text, variables, netbox_names)
+    usage = hover_trace.variable_usage(lenient, template_text, variables, vars_text)
+    segments = None
+    if len(rendered) <= j2_tools.MAX_SEGMENTS_OUTPUT:
+        segments = hover_trace.jinja_segments(j2_tools.build_environment(mode, options), template_text,
+                                              variables, rendered, post)
+    return jsonify({"ok": True, "result": rendered, "segments": segments, "inspect": inspection,
+                    "usage": usage, "context": variables, **about})
 
 
 @app.post("/api/ttp")
@@ -768,12 +726,18 @@ def regex_tester():
     if not pattern:
         return error_response("Regex pattern is required.")
 
-    def report(python_lines=None, python_error=None):
+    def report(python_lines=None, python_error=None, python_count=None):
         if not want_portability:
             return None
-        return regex_engine.portability(pattern, flags, text, python_lines, python_error)
+        return regex_engine.portability(pattern, flags, text, python_lines, python_error, python_count)
 
+    hint = regex_engine.replacement_hint(replacement) if replacement is not None else None
     try:
+        if replacement is not None:
+            problem = regex_engine.check_replacement(pattern, flags, replacement)
+            if problem:
+                return jsonify({"ok": False, "error": problem, "replacement_error": True,
+                                "replacement_hint": hint, "portability": report()}), 400
         result = regex_engine.analyze(pattern, text, flags, replacement)
     except re.error as exc:
         message = f"Pattern error: {exc}"
@@ -784,7 +748,9 @@ def regex_tester():
         return error_response(str(exc))
 
     response = {"ok": True, **result}
-    portability = report(python_lines=result["matching_lines"])
+    if hint:
+        response["replacement_hint"] = hint
+    portability = report(python_lines=result["matching_lines"], python_count=result["count"])
     if portability is not None:
         response["portability"] = portability
     return jsonify(response)

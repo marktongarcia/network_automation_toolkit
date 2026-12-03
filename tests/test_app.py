@@ -16,6 +16,11 @@ def post(client, endpoint, **payload):
     return client.post(endpoint, json=payload).get_json()
 
 
+def records(data):
+    """TextFSM records, built from headers + rows the way the page does."""
+    return [dict(zip(data["headers"], row)) for row in data["rows"]]
+
+
 # --- Page ---------------------------------------------------------------------
 
 def test_index_page_loads(client):
@@ -37,7 +42,7 @@ def test_textfsm(client):
     data = post(client, "/api/textfsm", template=template, text=text)
     assert data["ok"] is True
     assert data["headers"] == ["NAME", "IP"]
-    assert data["records"] == [{"NAME": "Gi0/0", "IP": "10.0.0.1"}, {"NAME": "Gi0/1", "IP": "10.0.0.2"}]
+    assert records(data) == [{"NAME": "Gi0/0", "IP": "10.0.0.1"}, {"NAME": "Gi0/1", "IP": "10.0.0.2"}]
 
 
 def test_textfsm_requires_input(client):
@@ -168,8 +173,8 @@ def test_netbox_mode_crlf_to_lf(client):
 
 
 def test_netbox_mode_error_line_numbers(client):
-    assert nb(client, "a\n\n{% for x in %}")["error"].startswith("Template line 3:")
-    assert nb(client, "a\n\n\n{{ x.y.z }}", '{"x": {}}')["error"].startswith("Template line 4:")
+    assert nb(client, "a\n\n{% for x in %}")["error"].startswith("Line 3:")
+    assert nb(client, "a\n\n\n{{ x.y.z }}", '{"x": {}}')["error"].startswith("Line 4:")
 
 
 def test_netbox_mode_model_namespace_hint(client):
@@ -179,7 +184,7 @@ def test_netbox_mode_model_namespace_hint(client):
 
 
 def test_netbox_mode_requires_mapping(client):
-    assert "mapping" in nb(client, "a", "[1]")["error"]
+    assert nb(client, "a", "[1]")["error"] == "Variables must be key: value pairs at the top level; got a list."
 
 
 # --- Python Playground --------------------------------------------------------------
@@ -437,7 +442,7 @@ Orphan
 def test_textfsm_template_info_and_check(client):
     text = "VRF blue\n intf Gi0\n ip 10.0.0.1\n ip 10.0.0.2\n!\nVRF red\n ip 10.9.9.9\n!\n"
     data = post(client, "/api/textfsm", template=TEXTFSM_TEMPLATE, text=text)
-    assert data["records"] == [{"VRF": "blue", "NAME": "Gi0", "IPS": ["10.0.0.1", "10.0.0.2"], "UNUSED": ""}]
+    assert records(data) == [{"VRF": "blue", "NAME": "Gi0", "IPS": ["10.0.0.1", "10.0.0.2"], "UNUSED": ""}]
     info = data["template_info"]
     assert [v["options"] for v in info["values"]][:3] == [["Filldown", "Required"], ["Required"], ["List"]]
     rule = next(r for r in info["rules"] if r["line"] == 7)
@@ -473,10 +478,69 @@ def test_ntc_template_parses_real_output(client):
               "GigabitEthernet0/0     10.10.10.1      YES manual up                    up\n"
               "Loopback0              192.168.255.1   YES manual up                    up\n")
     data = post(client, "/api/textfsm", template=found["text"], text=output)
-    assert [r["INTERFACE"] for r in data["records"]] == ["GigabitEthernet0/0", "Loopback0"]
+    assert [r["INTERFACE"] for r in records(data)] == ["GigabitEthernet0/0", "Loopback0"]
 
 
 def test_ntc_read_rejects_paths():
     import textfsm_tools
     assert textfsm_tools.ntc_read("../index") is None
     assert textfsm_tools.ntc_read("/etc/passwd") is None
+
+
+# --- Regex: replacement hints ------------------------------------------------------------------
+
+def regex_replace(client, pattern, replacement):
+    return post(client, "/api/regex", pattern=pattern, text="a1", replace_enabled=True,
+                replacement=replacement, portability=False)
+
+
+def test_regex_replacement_dollar_hint(client):
+    data = regex_replace(client, r"(a)", "$1")
+    assert data["ok"] is True and data["replaced"] == "$11"
+    assert data["replacement_hint"] == "Python uses \\1 or \\g<1>, not $1 (a $ is copied as it is)."
+    assert "replacement_hint" not in regex_replace(client, r"(a)", r"\1")
+
+
+def test_regex_replacement_missing_group(client):
+    data = regex_replace(client, r"(a)", r"\2")
+    assert data["ok"] is False
+    assert data["error"] == "Replacement: group 2 does not exist (the pattern has 1 group)."
+    named = regex_replace(client, r"(?P<n>a)", r"\g<x>")
+    assert named["error"] == "Replacement: there is no group named 'x' (named groups: n)."
+
+
+def test_grep_version_is_cached(monkeypatch):
+    import subprocess
+
+    import regex_engine
+
+    calls = []
+
+    class Done:
+        stdout = "grep (GNU grep) 9.9\n"
+
+    def fake_run(*args, **kwargs):
+        calls.append(args)
+        return Done()
+
+    regex_engine._grep_version.cache_clear()
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    try:
+        assert regex_engine._grep_version("/fake/grep") == "grep (GNU grep) 9.9"
+        assert regex_engine._grep_version("/fake/grep") == "grep (GNU grep) 9.9"
+        assert len(calls) == 1
+    finally:
+        regex_engine._grep_version.cache_clear()
+
+
+def test_regex_portability_splunk(client):
+    def splunk(pattern, text, flags=""):
+        data = post(client, "/api/regex", pattern=pattern, text=text, flags=flags)
+        return next(p for p in data["portability"] if p["id"] == "splunk")
+
+    named = splunk(r"(?P<intf>Gi\S+) is up", "Gi0/1 is up")
+    assert named["level"] == "ok" and not any("named groups" in h for h in named["hints"])
+    assert any("only from named groups" in h for h in splunk(r"Gi\S+", "Gi0/1")["hints"])
+    assert splunk(r"a\nb", "a\nb")["level"] == "ok"  # multi-line events: matches like Python
+    assert splunk(r"x\Z", "x\n")["level"] == "warn"  # PCRE \Z also matches before a final newline
+    assert any("(?i)" in h for h in splunk("gi", "GI", flags="i")["hints"])

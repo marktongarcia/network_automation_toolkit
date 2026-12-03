@@ -7,6 +7,7 @@ Regex Tester engine.
   (GNU grep -E / -P, Cisco IOS/IOS-XE), using the real grep binary where available
   and rules for the rest.
 """
+import functools
 import json
 import os
 import re
@@ -36,6 +37,39 @@ def flag_bits(flags: str) -> int:
     for ch in flags or "":
         bits |= FLAG_MAP.get(ch, 0)
     return bits
+
+
+# --- Replacement checks -------------------------------------------------------
+
+_DOLLAR_REF = re.compile(r"\$(\d+|\{\w+\})")
+
+
+def replacement_hint(replacement):
+    """A hint when the replacement uses $1 / ${name} (other tools' syntax), else None."""
+    if replacement and _DOLLAR_REF.search(replacement):
+        return "Python uses \\1 or \\g<1>, not $1 (a $ is copied as it is)."
+    return None
+
+
+def check_replacement(pattern: str, flags: str, replacement: str):
+    """Return a readable error for a replacement that refers to a missing group, else None."""
+    compiled = re.compile(pattern, flag_bits(flags))
+    try:
+        compiled.sub(replacement, "")  # Python 3.12+ checks the template even with no match
+    except (re.error, IndexError) as exc:  # an unknown group name raises IndexError
+        msg = exc.msg if isinstance(exc, re.error) else str(exc)
+        pos = exc.pos if isinstance(exc, re.error) else None
+        k = compiled.groups
+        has = f"the pattern has {k} group{'' if k == 1 else 's'}"
+        m = re.match(r"invalid group reference (\d+)", msg)
+        if m:
+            return f"Replacement: group {m.group(1)} does not exist ({has})."
+        m = re.match(r"unknown group name '([^']*)'", msg)
+        if m:
+            names = ", ".join(compiled.groupindex) or "none"
+            return f"Replacement: there is no group named '{m.group(1)}' (named groups: {names})."
+        return f"Replacement: {msg}" + (f" at position {pos}" if pos is not None else "") + "."
+    return None
 
 
 # --- Python matching (runs in the worker process) -----------------------------
@@ -232,6 +266,10 @@ RULES = {
                              "This tester treats _ as a literal underscore, so its results differ."),
         "question_mark": (NOTE, "On the IOS CLI, press Ctrl+V before typing ?, otherwise it opens the help."),
     },
+    "splunk": {
+        "string_anchor": (NOTE, r"\Z differs: in Splunk (PCRE) it also matches before a final newline; Python's \Z is only the very end. Use \z in Splunk for the very end."),
+        "posix_class": (NOTE, "PCRE reads [[:digit:]] as a POSIX class; Python does not, so this tester's matches differ."),
+    },
     "python": {
         "posix_class": (WARN, "Python does not support POSIX classes like [[:digit:]]: they are read as a plain character set. Use \\d or [0-9]."),
     },
@@ -253,7 +291,9 @@ def _grep_binary():
     return shutil.which("grep")
 
 
+@functools.lru_cache(maxsize=4)
 def _grep_version(binary):
+    """First line of `grep -V`, cached per binary (it was run on every request)."""
     try:
         out = subprocess.run([binary, "-V"], capture_output=True, text=True, timeout=2).stdout
         return out.splitlines()[0] if out else ""
@@ -261,13 +301,15 @@ def _grep_version(binary):
         return ""
 
 
-def _run_grep(binary, mode, pattern, text, flags):
-    """Count matching lines with the real grep. Returns (count or None, stderr text)."""
-    args = [binary, "-c", mode]
+def _run_grep(binary, mode, pattern, text, flags, whole=False):
+    """Count matching lines with the real grep (whole=True: the whole text is one record, like a
+    Splunk event). Returns (count or None, stderr text)."""
+    args = [binary, "-c", mode] + (["-z"] if whole else [])
     if "i" in (flags or ""):
         args.append("-i")
-    if mode == "-P" and any(f in (flags or "") for f in "sx"):
-        pattern = "(?" + "".join(f for f in "sx" if f in flags) + ")" + pattern
+    inline = "msx" if whole else "sx"
+    if mode == "-P" and any(f in (flags or "") for f in inline):
+        pattern = "(?" + "".join(f for f in inline if f in flags) + ")" + pattern
     args += ["--", pattern]
     try:
         proc = subprocess.run(args, input=text, capture_output=True, text=True, timeout=TIMEOUT_SECONDS)
@@ -282,8 +324,56 @@ def _run_grep(binary, mode, pattern, text, flags):
         return None, stderr
 
 
-def portability(pattern: str, flags: str = "", text: str = "", python_lines=None, python_error=None):
-    """List of per-flavour verdicts: {id, label, level, engine, summary, hints}."""
+def _splunk(pattern, flags, text, found, python_matches, binary, version):
+    """
+    Splunk SPL (rex, regex, eval match/replace). Splunk uses PCRE and matches each event as a whole
+    (events can span lines), so the pattern is tested with grep -Pz, which reads the whole text as
+    one record, and compared with whether Python finds a match.
+    """
+    level, hints = _apply_rules("splunk", found)
+    engine = "rules"
+    summary = ""
+    if binary:
+        count, stderr = _run_grep(binary, "-P", pattern, text or "", flags, whole=True)
+        engine = "tested"
+        if count is None:
+            level, summary = ERROR, "PCRE rejected the pattern."
+            hints = [stderr] + hints
+        elif text and python_matches is not None and bool(count) != python_matches:
+            level = _worst([level, WARN])
+            summary = (f"PCRE {'finds' if count else 'does not find'} a match in the text; "
+                       f"Python {'does' if python_matches else 'does not'}.")
+        elif text and python_matches is not None:
+            summary = f"PCRE {'finds a match' if count else 'finds no match'} in the text, same as Python."
+    try:
+        compiled = re.compile(pattern, flag_bits(flags))
+        named, groups = len(compiled.groupindex), compiled.groups
+    except re.error:
+        named = groups = 0
+    if not named:
+        hints.append("rex creates fields only from named groups (?<name>...). This pattern has none, so rex "
+                     "extracts nothing; it still works with the regex command and with rex mode=sed.")
+    elif groups > named:
+        hints.append(f"{groups - named} group(s) have no name, so rex does not turn them into fields. "
+                     "Use (?:...) for groups you do not need.")
+    used = "".join(f for f in "imsx" if f in (flags or ""))
+    if used:
+        hints.append(f"SPL has no flag options: start the pattern with (?{used}) (Copy as does this).")
+    if not summary:
+        summary = {OK: "Uses only syntax PCRE supports.", WARN: "Probably works; see the notes.",
+                   ERROR: "Uses syntax PCRE does not support."}[level]
+    if engine == "tested" and version:
+        summary += f" (tested with PCRE via {version}, the whole text as one event)"
+    elif not binary:
+        summary += " (grep not found on this machine: rule-based check only)"
+    return {"id": "splunk", "label": "Splunk SPL (rex · regex · eval match/replace)", "level": level,
+            "engine": engine, "summary": summary, "hints": hints}
+
+
+def portability(pattern: str, flags: str = "", text: str = "", python_lines=None, python_error=None,
+                python_count=None):
+    """List of per-flavour verdicts: {id, label, level, engine, summary, hints}. python_lines is the
+    number of lines Python matches (for grep); python_count the number of matches in the whole text."""
     found = features(pattern, flags)
     results = []
 
@@ -337,6 +427,13 @@ def portability(pattern: str, flags: str = "", text: str = "", python_lines=None
         elif not binary:
             summary += " (grep not found on this machine: rule-based check only)"
         results.append({"id": flavour, "label": label, "level": level, "engine": engine, "summary": summary, "hints": hints})
+
+    if python_error:
+        results.append({"id": "splunk", "label": "Splunk SPL (rex · regex · eval match/replace)", "level": ERROR,
+                        "engine": "rules", "summary": "Fix the pattern error first.", "hints": []})
+    else:
+        python_matches = None if python_count is None else python_count > 0
+        results.append(_splunk(pattern, flags, text, found, python_matches, binary, version))
 
     level, hints = _apply_rules("cisco", found)
     if "i" in (flags or ""):

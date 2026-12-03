@@ -5,6 +5,8 @@ TextFSM helpers for the TextFSM Parser tool.
 - template_check(): unused Values, unreachable states, rules that matched nothing, records dropped
   because a Required Value was empty.
 - error_line(): the template line number from a TextFSM error message.
+- template_error() / parse_error(): error messages with the template line, the input line and hints.
+- no_records_hint(): why a parse gave zero records.
 - ntc-templates lookup: list platforms/commands and find the template for "platform + command",
   using TextFSM's own CliTable matching (so abbreviations like "sh ip int br" work).
 """
@@ -18,6 +20,45 @@ STATE_NAMES_SPECIAL = {"Start", "End", "EOF"}
 def error_line(message: str):
     m = re.search(r"Line:? (\d+)", message)
     return int(m.group(1)) if m else None
+
+
+def template_error(message: str, template: str):
+    """
+    Message and template line for a template (compile) error, with hints:
+    - "State 'X' not found": the line of the rule that jumps to X;
+    - "Unknown option" on a Value line whose regex has no parentheses: how a Value line looks.
+    """
+    line = error_line(message)
+    hint = ""
+    lines = template.split("\n")
+    m = re.match(r"State '([^']+)' not found", message)
+    if m and line is None:
+        target = re.compile(r"->\s*(?:\w+(?:\.\w+)?\s+)?%s\s*$" % re.escape(m.group(1)))
+        line = next((n for n, text in enumerate(lines, 1)
+                     if text.lstrip().startswith("^") and target.search(text)), None)
+        hint = f"Add a state named {m.group(1)} (a line with just its name, then its rules), or fix the name after ->."
+    if message.startswith("Unknown option") and line and line <= len(lines):
+        text = lines[line - 1]
+        if text.startswith("Value ") and "(" not in text:
+            hint = "Value lines look like: Value [Options] NAME (regex) — the regex must be inside ( )."
+    full = f"Template error: {message}"
+    if hint:
+        full += f"\n\nHint: {hint}"
+    return full, line
+
+
+def parse_error(message: str, parser):
+    """
+    Message, template rule line and input line (0-based) for an error raised while parsing,
+    such as a rule with -> Error.
+    """
+    rule = re.search(r"Rule Line: (\d+)", message)
+    input_index = parser._line_index if getattr(parser, "_line_index", -1) >= 0 else None
+    full = message
+    if message.startswith(("Error:", "State Error raised")):
+        where = f" at input line {input_index + 1}" if input_index is not None else ""
+        full = f"The template stopped{where} with -> Error (template line {rule.group(1) if rule else '?'}): {message}"
+    return {"error": full, "error_line": int(rule.group(1)) if rule else None, "input_index": input_index}
 
 
 def template_info(parser):
@@ -40,7 +81,29 @@ def template_info(parser):
     }
 
 
-def template_check(parser, trace, dropped):
+def no_records_hint(parser, info, trace, dropped):
+    """Why a parse gave zero records, as a list of reasons."""
+    reasons = []
+    if not trace:
+        reasons.append("No rule matched any input line. Check the rule regexes against the input "
+                       "(spaces at the start of a line count; ^ is the start of the line).")
+    has_record = any("Record" in r["record_op"] for r in info["rules"])
+    if "EOF" in parser.states:
+        reasons.append("The template declares an EOF state, which turns off the automatic record at the "
+                       "end of the input" + ("; and no rule has Record." if not has_record else "."))
+    elif not has_record and trace:
+        reasons.append("No rule has Record, so only the automatic record at the end of the input is saved; "
+                       "it is skipped when every Value is empty.")
+    if dropped:
+        names = sorted({n for d in dropped for n in d["required"]})
+        reasons.append(f"{len(dropped)} record{'' if len(dropped) == 1 else 's'} dropped because Required "
+                       f"{', '.join(names)} was empty.")
+    if not reasons:
+        reasons.append("Rules matched, but no record was saved: check where Record is used and which Values are Required.")
+    return reasons
+
+
+def template_check(parser, trace, dropped, record_count=None):
     info = template_info(parser)
     rule_text = " ".join(r["match"] for r in info["rules"])
     unused_values = [
@@ -55,12 +118,15 @@ def template_check(parser, trace, dropped):
         {"line": r["line"], "state": r["state"], "match": r["match"]}
         for r in info["rules"] if r["line"] not in matched_rules and r["state"] in entered
     ]
-    return {
+    check = {
         "unused_values": unused_values,
         "unreachable_states": unreachable,
         "unmatched_rules": unmatched_rules,
         "dropped_records": dropped,
     }
+    if record_count == 0:
+        check["no_records"] = no_records_hint(parser, info, trace, dropped)
+    return check
 
 
 # --- ntc-templates ---------------------------------------------------------------------------
