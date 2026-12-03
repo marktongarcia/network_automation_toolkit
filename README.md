@@ -21,6 +21,8 @@ When you are troubleshooting automation logic, you often need multiple tools ope
 - `JSON Schema Validator` for payload contract checks
 - `Data Model Workbench` to infer JSON Schema/Pydantic models and validate payloads
 - `Base64 Utility`
+- `HTTP Payload Tester` to trigger a webhook or API URL with an optional JSON payload: the payload is
+  checked as you type, and a matching curl command with notes updates live
 - Theme selector with `Sand`, `Solarized`, `Light`, and `Dark` palettes (saved in browser)
 - `Ctrl+Enter` runs the current tool, a `Copy` button on every output, searchable cheatsheets, and the last-used tab is remembered
 - Hover tooltips: J2 output highlights text that came from a variable and shows the exact `{{ expression }}` and template line; the Variables box marks keys the template uses or never uses; TextFSM input shows the matching rule and captured Values; JSON Schema underlines every error in the data; JMESPath and XPath data show the path to the hovered value
@@ -72,6 +74,28 @@ Ticking it:
 If you have edited the template or variables, you are asked before they are replaced. NetBox models
 (`dcim.Device`, `ipam.Prefix`, ...) are not available, so templates must read their data from variables.
 
+## HTTP Payload Tester
+
+Send one request (POST, GET, PUT, PATCH, DELETE, HEAD or OPTIONS) to a webhook or API URL, for example
+an Event-Driven Ansible webhook source, an AWX job template, or a Slack or Teams alert channel.
+
+- **Payload check as you type.** An empty box sends no body. Invalid JSON shows the line, the column
+  and the cause (trailing comma, single or curly quotes, `True`/`None`, unquoted names, a missing
+  comma, ...), marks the spot in the text, and disables Send. `Format` and `Minify` keep numbers and
+  keys exactly as typed.
+- **curl equivalent, live.** The command is rebuilt on every change. Notes explain what it does: the
+  added `Content-Type: application/json`, `-X GET` when a GET carries a body, how `'` is quoted for
+  bash, `-k`, and an `Authorization` header sent over plain `http://`. The command sends the same
+  bytes as Send (checked in the tests).
+- **The request is sent by the toolkit's server**, not the browser, so CORS does not block it. Redirects
+  are not followed (like curl without `-L`). The response shows its status, time, headers and body.
+  Bodies over 1 MB are cut off.
+- **Built-in echo receiver.** The default URL is `/api/http-echo` on the toolkit itself, which answers
+  with the method, headers and body it received. Add `?status=500` to get an error response.
+
+Headers go one per line as `Name: value`; a line starting with `#` is skipped. Proxies set in
+`http_proxy`/`https_proxy`/`no_proxy` are used, as curl does.
+
 ## Quick Start
 
 ```bash
@@ -96,7 +120,8 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-The tests call every API endpoint through Flask's test client (no server needed). They also run on
+The tests call every API endpoint through Flask's test client (no server needed); the HTTP Payload
+Tester tests also start small servers on 127.0.0.1, and its curl tests need `curl` and `node`. They also run on
 GitHub Actions for every push and pull request (`.github/workflows/tests.yml`).
 
 ## Screenshots
@@ -133,6 +158,7 @@ GitHub Actions for every push and pull request (`.github/workflows/tests.yml`).
 ├── regex_engine.py         # Regex Tester: time-limited matching and portability rules
 ├── hover_trace.py          # Data for hover tooltips (J2 line mapping, TextFSM rule trace)
 ├── textfsm_tools.py        # TextFSM template info/check and ntc-templates lookup
+├── http_tools.py           # HTTP Payload Tester: header/payload checks and sending the request
 ├── templates/
 │   └── index.html          # Page shell
 ├── static/
@@ -140,6 +166,8 @@ GitHub Actions for every push and pull request (`.github/workflows/tests.yml`).
 │   └── style.css           # Layout and themes
 ├── tests/
 │   ├── test_app.py         # Endpoint tests (pytest)
+│   ├── test_http_tester.py # HTTP Payload Tester endpoints against local servers (no internet needed)
+│   ├── test_http_payload_check.py  # Payload check and curl command (JS) against Python and real curl (needs node)
 │   ├── test_regex_explain.py     # Regex explanation (JS) checked against Python's compiler (needs node)
 │   └── test_regex_cheatsheet.py  # Every regex quick-reference example runs in Python (needs node)
 ├── images/                 # Screenshots used in this README
@@ -152,6 +180,8 @@ GitHub Actions for every push and pull request (`.github/workflows/tests.yml`).
 ## Security Notes
 
 - Python Playground executes Python code locally in your app process.
+- HTTP Payload Tester sends requests from the app's machine to any URL you enter, including hosts on
+  your internal network.
 - Use only trusted input and run on your own machine/network.
 - This project is intended for local development and lab workflows.
 

@@ -1503,6 +1503,265 @@ button.run.ghost {
   padding-left: 1.1rem;
 }
 
+/* HTTP Payload Tester */
+.panel[data-panel="http"] .grid {
+  grid-template-columns: minmax(7.5rem, 9rem) minmax(0, 1fr) minmax(0, 1.5fr);
+  grid-template-areas:
+    "method url url"
+    "headers headers payload";
+  align-items: start;
+}
+
+.panel[data-panel="http"] .field[data-key="method"] { grid-area: method; }
+.panel[data-panel="http"] .field[data-key="url"] { grid-area: url; }
+.panel[data-panel="http"] .field[data-key="headers"] { grid-area: headers; }
+.panel[data-panel="http"] .field[data-key="payload"] { grid-area: payload; }
+
+.panel[data-panel="http"] .field[data-key="url"] input {
+  font-family: "JetBrains Mono", Consolas, monospace;
+}
+
+.panel[data-panel="http"] .field[data-key="headers"] textarea {
+  min-height: 120px;
+}
+
+.panel[data-panel="http"] .field[data-key="payload"] .overlay-input {
+  min-height: 260px;
+  resize: vertical;
+}
+
+.http-json-bar {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.4rem;
+}
+
+.http-json-status {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0.15rem 0 0;
+  font-size: 0.86rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.http-json-status.valid {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.http-json-status.invalid {
+  color: var(--error);
+  font-weight: 600;
+}
+
+.http-mini-btn {
+  flex: none;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  padding: 0.15rem 0.55rem;
+  font: inherit;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.http-mini-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.http-mini-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.http-mini-btn.copied {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.http-curl {
+  margin-top: 0.9rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  padding: 0.6rem 0.7rem 0.5rem;
+}
+
+.http-curl-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.6rem;
+}
+
+.http-curl-head h3 {
+  margin: 0;
+  font-size: 0.95rem;
+}
+
+.http-curl-sub {
+  flex: 1 1 auto;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.http-curl-cmd {
+  margin: 0.5rem 0 0;
+  padding: 0.6rem 0.7rem;
+  max-height: 320px;
+  overflow: auto;
+  border-radius: 8px;
+  background: var(--output-bg);
+  color: var(--output-text);
+  font-family: "JetBrains Mono", Consolas, monospace;
+  font-size: 0.86rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.http-curl-cmd.is-invalid {
+  opacity: 0.6;
+  box-shadow: inset 3px 0 0 var(--error);
+}
+
+.http-curl-cmd .curl-cmd { font-weight: 700; }
+.http-curl-cmd .curl-flag { color: #5eead4; }
+.http-curl-cmd .curl-word { color: #c4b5fd; }
+.http-curl-cmd .curl-str { color: #fcd34d; }
+
+.http-notes {
+  list-style: none;
+  margin: 0.55rem 0 0;
+  padding: 0;
+  display: grid;
+  gap: 0.3rem;
+  font-size: 0.86rem;
+}
+
+.http-notes li {
+  display: flex;
+  gap: 0.45rem;
+  align-items: flex-start;
+}
+
+.http-note-icon {
+  flex: none;
+  width: 1.15rem;
+  height: 1.15rem;
+  margin-top: 0.05rem;
+  border-radius: 50%;
+  display: inline-grid;
+  place-items: center;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #fff;
+  background: var(--muted);
+}
+
+.http-notes li.ok .http-note-icon { background: var(--accent); }
+.http-notes li.warn .http-note-icon { background: var(--accent-2); }
+.http-notes li.error .http-note-icon { background: var(--error); }
+.http-notes li.error { color: var(--error); }
+
+.http-curl-foot {
+  margin: 0.5rem 0 0;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.http-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin: 0;
+  font-size: 0.88rem;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.http-option .http-timeout {
+  width: 4.5rem;
+  padding: 0.3rem 0.4rem;
+}
+
+button.run:disabled {
+  filter: grayscale(0.7);
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.http-response {
+  margin-top: 0.8rem;
+  display: grid;
+  gap: 0.4rem;
+}
+
+.http-response-summary {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  flex-wrap: wrap;
+}
+
+.http-status {
+  border-radius: 999px;
+  padding: 0.15rem 0.7rem;
+  font-weight: 700;
+  font-size: 0.9rem;
+  color: #fff;
+  background: var(--muted);
+}
+
+.http-status.s2 { background: #15803d; }
+.http-status.s3 { background: #2563eb; }
+.http-status.s4 { background: #b45309; }
+.http-status.s5 { background: var(--error); }
+
+.http-response-meta {
+  font-size: 0.86rem;
+  color: var(--muted);
+}
+
+.http-response-note {
+  margin: 0;
+  font-size: 0.86rem;
+  color: var(--accent-2);
+  overflow-wrap: anywhere;
+}
+
+.http-response-details summary {
+  cursor: pointer;
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+
+.http-response-details table {
+  margin-top: 0.35rem;
+  border-collapse: collapse;
+  font-family: "JetBrains Mono", Consolas, monospace;
+  font-size: 0.82rem;
+}
+
+.http-response-details th,
+.http-response-details td {
+  padding: 0.15rem 0.8rem 0.15rem 0;
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.http-response-details th {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.panel[data-panel="http"] .output {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 @media (max-width: 900px) {
   header {
     flex-direction: column;
@@ -1573,6 +1832,11 @@ button.run.ghost {
 
   .panel[data-panel="convert"] .field[data-key="content"] {
     grid-column: span 1;
+  }
+
+  .panel[data-panel="http"] .grid {
+    grid-template-columns: 1fr;
+    grid-template-areas: "method" "url" "headers" "payload";
   }
 
 }

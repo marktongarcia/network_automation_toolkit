@@ -34,6 +34,7 @@ from lxml import etree
 from ttp import ttp
 
 import hover_trace
+import http_tools
 import regex_engine
 import textfsm_tools
 
@@ -806,6 +807,55 @@ def base64_tool():
     except Exception as exc:
         return error_response(str(exc))
 
+
+
+@app.post("/api/http-request")
+def http_request_tool():
+    """Send a request to a webhook/API URL for the HTTP Payload Tester (from the server: no CORS limits)."""
+    payload = request.get_json(silent=True) or {}
+    try:
+        result = http_tools.send(
+            method=str(payload.get("method", "POST")),
+            url=str(payload.get("url", "")),
+            headers_text=str(payload.get("headers", "")),
+            payload_text=str(payload.get("payload", "")),
+            timeout=payload.get("timeout", http_tools.DEFAULT_TIMEOUT),
+            insecure=payload.get("insecure") is True,
+        )
+    except http_tools.RequestError as exc:
+        return error_response(str(exc))
+    return jsonify(result), 200 if result["ok"] else 502
+
+
+@app.route("/api/http-echo", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
+def http_echo():
+    """A local receiver for the HTTP Payload Tester: answers with what it received.
+
+    ?status=NNN answers with that status code (200-599), to see how an error response looks.
+    """
+    try:
+        status = int(request.args.get("status", 200))
+    except ValueError:
+        status = 200
+    if not 200 <= status <= 599 or status in (204, 304):
+        status = 200
+    body = request.get_data(as_text=True)
+    try:
+        parsed = json.loads(body) if body.strip() else None
+    except ValueError:
+        parsed = None
+    received = {
+        "echo": True,
+        "method": request.method,
+        "path": request.path,
+        "query": request.args.to_dict(flat=False),
+        "headers": dict(request.headers.items()),
+        "body_bytes": len(request.get_data()),
+        "json": parsed,
+        "body": body,
+    }
+    # Not jsonify: it sorts the keys, and this order (method first, raw body last) reads better.
+    return app.response_class(json.dumps(received, indent=2) + "\n", status=status, mimetype="application/json")
 
 if __name__ == "__main__":
     debug_enabled = os.environ.get("FLASK_DEBUG", "0") == "1"

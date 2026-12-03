@@ -138,6 +138,20 @@ const tools = [
       { key: 'mode', label: 'Mode', type: 'select', options: ['encode', 'decode'], value: 'encode' },
       { key: 'text', label: 'Text', type: 'textarea', value: '{\"token\":\"noc-automation\",\"scope\":\"read:interfaces\",\"expires\":\"2026-12-31T23:59:59Z\"}' }
     ]
+  },
+  {
+    id: 'http',
+    title: 'HTTP Payload Tester',
+    description: 'Send a request to a webhook or API URL, with an optional JSON payload, and see the response.',
+    useCase: 'Use case: trigger a webhook (Event-Driven Ansible, AWX, Slack/Teams alerts, ChatOps bots) by hand and check what it answers before wiring it to a real event.',
+    chooser: 'Best for: one-off webhook and REST calls with a JSON body. Alternative: the curl command below for scripts, cron jobs and runbooks; JSON Schema Validator to check a payload against a contract first.',
+    endpoint: '/api/http-request',
+    fields: [
+      { key: 'method', label: 'Method', type: 'select', options: ['POST', 'GET', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'], value: 'POST' },
+      { key: 'url', label: 'URL', type: 'text', value: '' },
+      { key: 'headers', label: 'Headers (optional, one "Name: value" per line, # skips a line)', type: 'textarea', value: 'X-Source: network-automation-toolkit\n# Authorization: Bearer <token>' },
+      { key: 'payload', label: 'Payload (optional, JSON)', type: 'textarea', value: '{\n  "event": "interface_down",\n  "severity": "major",\n  "device": {\n    "hostname": "R1-EDGE",\n    "mgmt_ip": "10.0.0.10",\n    "site": "NYC1"\n  },\n  "interface": "GigabitEthernet0/0",\n  "description": "WAN_TO_ISP",\n  "timestamp": "2026-12-03T09:15:00Z"\n}' }
+    ]
   }
 ];
 
@@ -1049,6 +1063,8 @@ function renderRegexExplanation(container, pattern, result) {
 
 // Per-tool callbacks that receive each API result (from Run or auto preview).
 const toolResultHooks = {};
+// Tools that send their own request and draw their own result (Run button and Ctrl+Enter).
+const toolRunners = {};
 
 // ---- Hover tooltips shared by several tools ---------------------------------------------
 
@@ -2612,6 +2628,21 @@ const toolAbout = {
       'Check what an opaque base64 string in a payload actually contains'
     ],
     docs: 'https://developer.mozilla.org/en-US/docs/Glossary/Base64'
+  },
+  http: {
+    what: 'A webhook is a URL that starts something when it receives an HTTP request, usually a POST with a JSON body. This tab sends the request from the toolkit’s server, so any URL the server can reach works (no browser CORS limits), and it shows the curl command for the same request.',
+    usedIn: [
+      'Event-Driven Ansible: the ansible.eda.webhook source turns a POSTed JSON payload into an event for a rulebook',
+      'AWX / Ansible Automation Platform: webhook-enabled job templates, and the REST API that launches jobs',
+      'Alerting and ChatOps: Slack incoming webhooks, Microsoft Teams (Workflows), Alertmanager and Grafana webhook receivers',
+      'NetBox event rules and webhooks: test the receiver before NetBox calls it'
+    ],
+    tasks: [
+      'Trigger a webhook by hand to test a pipeline before wiring it to a real event',
+      'See how a receiver answers a good and a broken payload (status, headers, body)',
+      'Get a ready-to-paste curl command for a script, cron job or runbook'
+    ],
+    docs: 'https://curl.se/docs/manpage.html'
   }
 };
 
@@ -2755,6 +2786,27 @@ const toolCheatsheetRows = {
     ['Safety', '.get("key")', 'Avoid KeyError on optional keys', 'value.get("hostname")'],
     ['Sorting', 'sorted(data,key=...)', 'Deterministic ordering', 'sorted(intfs, key=lambda x: x["name"])'],
     ['JSON', 'json.dumps(x,indent=2)', 'Pretty print objects', 'json.dumps(value, indent=2)']
+  ],
+  http: [
+    ['Method', '-X METHOD', 'Set the method. --data-raw alone already means POST', 'curl -X PUT URL'],
+    ['Body', "--data-raw '...'", 'Send the text as it is (an @ is not read as a file)', "--data-raw '{\"event\":\"test\"}'"],
+    ['Body', '--data-binary @file', 'Send a file byte for byte', '--data-binary @payload.json'],
+    ['Body', '-d @file', 'Send a file, but with its line breaks removed', '-d @payload.json'],
+    ['Body', "--json '...'", 'curl 7.82+: body plus Content-Type and Accept: application/json', "curl --json '{\"a\":1}' URL"],
+    ['Headers', "-H 'Name: value'", 'Add a header', "-H 'Authorization: Bearer TOKEN'"],
+    ['Headers', "-H 'Name:'", 'Remove a header curl adds by default', "-H 'User-Agent:'"],
+    ['Auth', '-u user:pass', 'HTTP Basic authentication', 'curl -u admin:secret URL'],
+    ['TLS', '-k / --insecure', 'Skip the certificate check (lab, self-signed)', 'curl -k https://10.0.0.1/api'],
+    ['TLS', '--cacert file', 'Trust a private CA instead of using -k', '--cacert lab-ca.pem'],
+    ['Redirects', '-L', 'Follow 301/302/307/308 redirects', 'curl -L URL'],
+    ['Output', '-i', 'Show the response headers with the body', 'curl -i URL'],
+    ['Output', '-v', 'Show the request and response headers (debug)', 'curl -v URL'],
+    ['Output', "-w '%{http_code}'", 'Print the status code (with -s -o /dev/null for only that)', "curl -s -o /dev/null -w '%{http_code}\\n' URL"],
+    ['Scripts', '--fail-with-body', 'curl 7.76+: exit code 22 on 4xx/5xx, body still printed', 'curl --fail-with-body -sS URL'],
+    ['Scripts', '-sS', 'No progress bar, but still show errors', 'curl -sS URL'],
+    ['Timeouts', '--max-time N', 'Give up after N seconds in total', '--max-time 10 --connect-timeout 5'],
+    ['Proxy', '-x URL / --noproxy', 'Use a proxy, or skip it for some hosts', "--noproxy '*'"],
+    ['Windows', 'curl.exe', 'In Windows PowerShell 5, curl is Invoke-WebRequest', 'curl.exe -X POST URL']
   ]
 };
 
@@ -3461,6 +3513,10 @@ function buildRegexHoverHtml(matchInfo, hoveredGroupId = null) {
 }
 
 async function runTool(tool, inputs, outputEl) {
+  if (toolRunners[tool.id]) {
+    await toolRunners[tool.id]();
+    return;
+  }
   if (tool.id === 'python-playground') {
     await execPythonPlayground(tool, inputs, outputEl, inputs.__py_command?.value || '', { clearPrompt: true });
     return;
@@ -3513,27 +3569,651 @@ function attachCopyButton(outputEl) {
   btn.className = 'copy-output';
   btn.textContent = 'Copy';
   btn.title = 'Copy output to clipboard';
-  btn.addEventListener('click', async () => {
-    const text = outputEl.dataset.copy || outputEl.textContent || '';
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch (err) {
-      // Fallback for browsers that block the async clipboard API (e.g. plain http on a LAN address).
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      ta.remove();
-    }
-    btn.textContent = 'Copied';
-    btn.classList.add('copied');
-    setTimeout(() => {
-      btn.textContent = 'Copy';
-      btn.classList.remove('copied');
-    }, 1200);
-  });
+  btn.addEventListener('click', () => copyWithFeedback(btn, outputEl.dataset.copy || outputEl.textContent || ''));
   wrap.appendChild(btn);
+}
+
+async function copyToClipboard(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch (err) {
+    // Fallback for browsers that block the async clipboard API (e.g. plain http on a LAN address).
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+  }
+}
+
+async function copyWithFeedback(btn, text) {
+  await copyToClipboard(text);
+  btn.textContent = 'Copied';
+  btn.classList.add('copied');
+  setTimeout(() => {
+    btn.textContent = 'Copy';
+    btn.classList.remove('copied');
+  }, 1200);
+}
+
+// --- HTTP Payload Tester ----------------------------------------------------------------------
+// The payload is checked as you type (JSON.parse decides; locateJsonError() explains where and why),
+// and the curl command plus notes about it are rebuilt on every change. Send goes through the
+// server (/api/http-request), because browsers block most cross-site webhook calls (CORS).
+
+const HTTP_HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+
+function httpLineCol(text, index) {
+  const before = text.slice(0, index);
+  return { line: before.split('\n').length, col: index - before.lastIndexOf('\n') };
+}
+
+function formatByteCount(n) {
+  if (n < 1024) return `${n} byte${n === 1 ? '' : 's'}`;
+  return n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(2)} MB`;
+}
+
+// Where a JSON text breaks, with a plain-language message: {start, end, message, hint} or null.
+function locateJsonError(text) {
+  const n = text.length;
+  const open = []; // positions of { and [ still waiting for their closing bracket
+  const WORD = /[A-Za-z_$][\w$-]*/y;
+  const NUMBER = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
+  let i = 0;
+  const fail = (message, start = i, end = start + 1, hint = '') => {
+    throw { jsonError: true, start, end: Math.max(end, start + 1), message, hint };
+  };
+  const ws = () => {
+    while (i < n && ' \t\r\n'.includes(text[i])) i += 1;
+  };
+  const wordAt = (at) => {
+    WORD.lastIndex = at;
+    const m = WORD.exec(text);
+    return m ? m[0] : '';
+  };
+  const unexpected = (expected) => {
+    const c = text[i];
+    if (c === undefined) {
+      if (open.length) {
+        const at = open[open.length - 1];
+        const { line, col } = httpLineCol(text, at);
+        fail(`The text ends before the ${text[at]} on line ${line}, column ${col} is closed.`, at, at + 1,
+          `Add the closing ${text[at] === '{' ? '}' : ']'}.`);
+      }
+      const last = text.trimEnd().length - 1;
+      fail(`The text ends where ${expected} should be.`, Math.max(0, last), Math.max(1, last + 1));
+    }
+    if (c === "'") fail(`Single quotes are not valid in JSON: expected ${expected}.`, i, i + 1, 'Use double quotes, like "name".');
+    if ('\u201c\u201d\u2018\u2019'.includes(c)) {
+      fail('Curly quotes are not valid in JSON (often pasted from chat, mail or Word).', i, i + 1, 'Replace them with straight double quotes ".');
+    }
+    if (c === '\ufeff') fail('Invisible byte order mark (BOM) here, often added by Windows Notepad.', i, i + 1, 'Delete it, or save the file as UTF-8 without BOM.');
+    if (c === '\u00a0') fail('Non-breaking space (often pasted from a web page or chat).', i, i + 1, 'Replace it with a normal space.');
+    if (c === '/' && (text[i + 1] === '/' || text[i + 1] === '*')) {
+      fail('Comments are not allowed in JSON.', i, i + 2, 'Remove the comment, or move the text into a "comment" property.');
+    }
+    fail(`Unexpected '${c}': expected ${expected}.`);
+  };
+  const string = () => {
+    const start = i;
+    i += 1;
+    for (;;) {
+      if (i >= n) fail('This string is never closed: missing ".', start, start + 1, 'Add the closing double quote.');
+      const c = text[i];
+      if (c === '"') {
+        i += 1;
+        return;
+      }
+      if (c === '\\') {
+        const e = text[i + 1];
+        if (e === 'u') {
+          if (!/^[0-9a-fA-F]{4}$/.test(text.slice(i + 2, i + 6))) fail('\\u needs 4 hex digits, like \\u00e9.', i, i + 2);
+          i += 6;
+          continue;
+        }
+        if (e === undefined || !'"\\/bfnrt'.includes(e)) {
+          fail(`\\${e || ''} is not a valid escape in a JSON string.`, i, i + 2,
+            'Valid escapes: \\" \\\\ \\/ \\b \\f \\n \\r \\t \\uXXXX. A backslash itself (Windows paths, regexes) is written \\\\.');
+        }
+        i += 2;
+        continue;
+      }
+      if (c === '\n' || c === '\r') {
+        fail('Line break inside a string: the closing " is probably missing.', start, i,
+          'Close the string with " on the same line, or write the line break as \\n.');
+      }
+      if (c < ' ') fail('Tab or control character inside a string.', i, i + 1, 'Write a tab as \\t.');
+      i += 1;
+    }
+  };
+  const number = () => {
+    NUMBER.lastIndex = i;
+    const m = NUMBER.exec(text);
+    if (!m) fail("'-' must be followed by a digit.");
+    const end = i + m[0].length;
+    const next = text[end] || '';
+    if (/[0-9]/.test(next) && /^-?0$/.test(m[0])) {
+      fail('Numbers cannot start with 0 (like 010).', i, end + 1, 'Write 10, or "010" as a string if the zero matters.');
+    }
+    if (next === '.') fail('A number needs digits after the decimal point.', i, end + 1);
+    if (next === 'e' || next === 'E') fail('An exponent needs digits, like 1e3.', i, end + 1);
+    i = end;
+  };
+  const literal = () => {
+    for (const w of ['true', 'false', 'null']) {
+      if (text.startsWith(w, i) && !/[\w$-]/.test(text[i + w.length] || '')) {
+        i += w.length;
+        return;
+      }
+    }
+    const w = wordAt(i);
+    if (w) {
+      const fix = {
+        True: 'true', False: 'false', None: 'null', TRUE: 'true', FALSE: 'false',
+        NULL: 'null', Null: 'null', undefined: 'null', NaN: 'null or a string', Infinity: 'a number or a string'
+      }[w];
+      if (fix) fail(`${w} is not valid JSON: use ${fix}.`, i, i + w.length);
+      fail(`${w} is not a JSON value: text needs double quotes.`, i, i + w.length, `Write "${w}".`);
+    }
+    unexpected('a value');
+  };
+  const container = (openCh, closeCh) => {
+    const isObject = openCh === '{';
+    open.push(i);
+    i += 1;
+    ws();
+    if (text[i] === closeCh) {
+      i += 1;
+      open.pop();
+      return;
+    }
+    for (;;) {
+      ws();
+      if (isObject) {
+        if (text[i] !== '"') {
+          const w = /[A-Za-z_$]/.test(text[i] || '') ? wordAt(i) : '';
+          if (w) fail('Property names need double quotes.', i, i + w.length, `Write "${w}".`);
+          unexpected('a property name in double quotes');
+        }
+        string();
+        ws();
+        if (text[i] !== ':') unexpected("':' after the property name");
+        i += 1;
+      }
+      // eslint-disable-next-line no-use-before-define
+      value();
+      ws();
+      if (text[i] === ',') {
+        const comma = i;
+        i += 1;
+        ws();
+        if (text[i] === closeCh) {
+          fail(`Trailing comma: JSON does not allow a comma before ${closeCh}.`, comma, comma + 1, 'Remove this comma.');
+        }
+        continue;
+      }
+      if (text[i] === closeCh) {
+        i += 1;
+        open.pop();
+        return;
+      }
+      if (text[i] === (isObject ? ']' : '}')) {
+        const { line } = httpLineCol(text, open[open.length - 1]);
+        fail(`'${text[i]}' does not match the ${openCh} opened on line ${line}: expected ${closeCh}.`);
+      }
+      if (/["{[0-9-]/.test(text[i] || '')) {
+        fail(`Missing comma before this ${isObject ? 'property' : 'item'}.`, i, i + 1, 'Add a comma after the previous one.');
+      }
+      unexpected(`',' or '${closeCh}'`);
+    }
+  };
+  const value = () => {
+    ws();
+    const c = text[i];
+    if (c === '{') return container('{', '}');
+    if (c === '[') return container('[', ']');
+    if (c === '"') return string();
+    if (c === '-' || (c >= '0' && c <= '9')) return number();
+    if (c === '.') fail('A number needs a digit before the decimal point, like 0.5.');
+    if (c === '+') fail('Numbers cannot start with +.', i, i + 1, 'Remove the +.');
+    return literal();
+  };
+  try {
+    value();
+    ws();
+    if (i < n) fail('Extra text after the JSON value.', i, i + 1, 'A payload is one value: put several objects inside [ ], separated by commas.');
+    return null;
+  } catch (err) {
+    if (err && err.jsonError) return err;
+    throw err;
+  }
+}
+
+function checkJsonPayload(text) {
+  if (!text.trim()) return { state: 'empty' };
+  try {
+    const value = JSON.parse(text);
+    return { state: 'valid', value, bytes: new TextEncoder().encode(text).length };
+  } catch (parseErr) {
+    const found = locateJsonError(text) || { start: 0, end: 1, message: String(parseErr.message || parseErr), hint: '' };
+    return { state: 'invalid', ...found, ...httpLineCol(text, found.start) };
+  }
+}
+
+function describeJsonValue(value) {
+  if (Array.isArray(value)) return `array of ${value.length} item${value.length === 1 ? '' : 's'}`;
+  if (value === null) return 'null';
+  if (typeof value === 'object') {
+    const keys = Object.keys(value).length;
+    return `object with ${keys} key${keys === 1 ? '' : 's'}`;
+  }
+  return `a ${typeof value}`;
+}
+
+// Re-indent (indent = '  ') or minify (indent = '') valid JSON without parsing values, so large
+// numbers and duplicate keys stay exactly as typed.
+function reformatJson(text, indent) {
+  let out = '';
+  let depth = 0;
+  const nl = () => (indent ? `\n${indent.repeat(depth)}` : '');
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text[i];
+    if (c === '"') {
+      let j = i + 1;
+      while (j < text.length && text[j] !== '"') j += text[j] === '\\' ? 2 : 1;
+      out += text.slice(i, j + 1);
+      i = j;
+    } else if (c === '{' || c === '[') {
+      let j = i + 1;
+      while (j < text.length && ' \t\r\n'.includes(text[j])) j += 1;
+      if (text[j] === (c === '{' ? '}' : ']')) {
+        out += c + text[j];
+        i = j;
+      } else {
+        depth += 1;
+        out += c + nl();
+      }
+    } else if (c === '}' || c === ']') {
+      depth -= 1;
+      out += nl() + c;
+    } else if (c === ',') {
+      out += `,${nl()}`;
+    } else if (c === ':') {
+      out += indent ? ': ' : ':';
+    } else if (!' \t\r\n'.includes(c)) {
+      out += c;
+    }
+  }
+  return out;
+}
+
+function parseHttpHeaders(text) {
+  const headers = [];
+  const problems = [];
+  text.split('\n').forEach((raw, idx) => {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) return;
+    const colon = line.indexOf(':');
+    const name = colon >= 0 ? line.slice(0, colon).trim() : '';
+    const value = colon >= 0 ? line.slice(colon + 1).trim() : '';
+    if (!name) {
+      problems.push(`Header line ${idx + 1} is not "Name: value".`);
+    } else if (!HTTP_HEADER_NAME.test(name)) {
+      problems.push(`Header line ${idx + 1}: "${name}" is not a valid header name (letters, digits and - only, no spaces).`);
+    } else if (/[^\x00-\xff]/.test(value)) {
+      problems.push(`Header line ${idx + 1}: ${name} has characters a header value cannot carry. Put non-ASCII text in the payload.`);
+    } else {
+      headers.push({ name, value });
+    }
+  });
+  return { headers, problems };
+}
+
+function checkHttpUrl(text) {
+  const url = text.trim();
+  if (!url) return { error: 'Enter the URL to send to.' };
+  if (!/^https?:\/\//i.test(url)) return { error: 'The URL must start with http:// or https://.' };
+  if (/\s/.test(url)) return { error: 'The URL contains a space: write it as %20.' };
+  try {
+    return { url, parsed: new URL(url) };
+  } catch (err) {
+    return { error: 'This URL is not valid (check the host name and port).' };
+  }
+}
+
+function shellQuote(value) {
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+// Everything the curl box and the Send button need, from the current form values.
+function buildHttpRequestPlan(form) {
+  const method = form.method;
+  const urlCheck = checkHttpUrl(form.url);
+  const { headers, problems } = parseHttpHeaders(form.headers);
+  const json = checkJsonPayload(form.payload);
+  const sendsBody = json.state !== 'empty' && method !== 'HEAD';
+  const contentType = headers.find((h) => h.name.toLowerCase() === 'content-type');
+  const notes = [];
+  const blockers = [];
+
+  if (urlCheck.error) {
+    notes.push({ level: 'error', text: urlCheck.error });
+    blockers.push(urlCheck.error);
+  }
+  problems.forEach((p) => {
+    notes.push({ level: 'error', text: p });
+    blockers.push(p);
+  });
+
+  // The command: method, TLS and URL on the first line, then one header or option per line.
+  const first = ['curl'];
+  if (method === 'HEAD') first.push('--head');
+  else if (!(method === 'GET' && !sendsBody) && !(method === 'POST' && sendsBody)) first.push(`-X ${method}`);
+  if (form.insecure) first.push('-k');
+  first.push(shellQuote(form.url.trim() || 'URL'));
+  const lines = [first];
+  headers.forEach((h) => lines.push(['-H', shellQuote(`${h.name}: ${h.value}`)]));
+  if (sendsBody && !contentType) lines.push(['-H', shellQuote('Content-Type: application/json')]);
+  if (sendsBody) lines.push(['--data-raw', shellQuote(form.payload)]);
+  const command = lines.map((parts) => parts.join(' ')).join(' \\\n  ');
+
+  // What the command does with the payload, and anything worth knowing about it.
+  if (json.state === 'empty') {
+    const why = method === 'POST' ? ' -X POST is written out because nothing else tells curl to use POST.' : '';
+    notes.push({ level: 'info', text: `No payload: no --data-raw, so the request has no body.${why}` });
+  } else if (method === 'HEAD') {
+    notes.push({ level: 'warn', text: 'HEAD requests have no body: the payload is left out (curl --head cannot send one).' });
+  } else if (json.state === 'invalid') {
+    const text = `Payload is not valid JSON (line ${json.line}, column ${json.col}): ${json.message} Send is disabled. This curl command would send the text as it is, and most receivers would answer 400 Bad Request.`;
+    notes.push({ level: 'error', text });
+    blockers.push(`fix the payload JSON (line ${json.line}, column ${json.col})`);
+  } else {
+    notes.push({ level: 'ok', text: `Valid JSON (${describeJsonValue(json.value)}, ${formatByteCount(json.bytes)}): curl sends it with --data-raw exactly as typed, the same bytes Send uses.` });
+    if (json.value === null || typeof json.value !== 'object') {
+      notes.push({ level: 'info', text: `The payload is ${describeJsonValue(json.value)}; most webhooks expect a JSON object { ... }.` });
+    }
+    if (method === 'GET') {
+      notes.push({ level: 'warn', text: 'GET with a body: -X GET keeps curl on GET (--data-raw alone switches it to POST). Many servers and proxies ignore or reject a GET body; webhooks usually expect POST.' });
+    } else if (method === 'DELETE' || method === 'OPTIONS') {
+      notes.push({ level: 'info', text: `Some servers ignore a body on ${method} requests.` });
+    }
+    if (!contentType) {
+      notes.push({ level: 'info', text: "-H 'Content-Type: application/json' is added: --data-raw alone would label the body application/x-www-form-urlencoded." });
+    } else if (!/json/i.test(contentType.value)) {
+      notes.push({ level: 'warn', text: `Your Content-Type (${contentType.value || 'empty'}) replaces application/json: a receiver that checks it may not read the body as JSON.` });
+    }
+  }
+  if (sendsBody && form.payload.includes("'")) {
+    notes.push({ level: 'info', text: "Each ' in the payload is written as '\\'' : bash closes the quoted string, adds an escaped quote, and reopens it." });
+  }
+  if (form.insecure) {
+    notes.push({ level: 'warn', text: '-k skips the TLS certificate check: fine for a lab device with a self-signed certificate, not for production.' });
+  }
+  if (urlCheck.parsed) {
+    const local = ['localhost', '127.0.0.1', '[::1]'].includes(urlCheck.parsed.hostname);
+    const secret = headers.find((h) => /^(authorization|x-api-key|api-key|x-auth-token|private-token)$/i.test(h.name));
+    if (urlCheck.parsed.protocol === 'http:' && secret && !local) {
+      notes.push({ level: 'warn', text: `Plain http://: the ${secret.name} header crosses the network unencrypted. Use https:// if the receiver supports it.` });
+    }
+    if (urlCheck.parsed.protocol === 'http:' && form.insecure) {
+      notes.push({ level: 'info', text: '-k only matters for https:// URLs.' });
+    }
+    if (urlCheck.parsed.pathname.endsWith('/api/http-echo')) {
+      notes.push({ level: 'info', text: "This URL is the toolkit's echo receiver: the response shows exactly what arrived (method, headers, body). Add ?status=500 to get an error response." });
+    }
+  }
+
+  return { method, json, sendsBody, command, lines, notes, blockers, url: form.url.trim() };
+}
+
+function curlCommandHtml(lines) {
+  const part = (p) => {
+    if (p.startsWith("'")) return `<span class="curl-str">${escapeHtml(p)}</span>`;
+    if (p.startsWith('-')) {
+      const [flag, ...rest] = p.split(' ');
+      return `<span class="curl-flag">${escapeHtml(flag)}</span>${rest.length ? ` <span class="curl-word">${escapeHtml(rest.join(' '))}</span>` : ''}`;
+    }
+    return `<span class="curl-cmd">${escapeHtml(p)}</span>`;
+  };
+  return lines.map((parts) => parts.map(part).join(' ')).join(' \\\n  ');
+}
+
+function renderHttpResponse(box, outputEl, data, method) {
+  box.innerHTML = '';
+  if (!data || data.ok !== true) {
+    box.hidden = true;
+    showOutput(outputEl, errorText(data), true);
+    return;
+  }
+  box.hidden = false;
+  const status = Number(data.status) || 0;
+  const meta = [`${data.elapsed_ms} ms`, formatByteCount(data.body_bytes || 0)];
+  if (data.content_type) meta.push(data.content_type);
+  const summary = document.createElement('div');
+  summary.className = 'http-response-summary';
+  summary.innerHTML = `
+    <span class="http-status s${Math.floor(status / 100)}">${status} ${escapeHtml(data.reason || '')}</span>
+    <span class="http-response-meta">${meta.map(escapeHtml).join(' · ')}</span>`;
+  box.appendChild(summary);
+
+  const extra = [];
+  if (data.location) {
+    extra.push(`Redirects to <code>${escapeHtml(data.location)}</code>. Not followed, like curl without -L: send to that URL if it is where the webhook lives now.`);
+  }
+  if (data.truncated) extra.push('The body is longer than 1 MB: only the first 1 MB is shown.');
+  if (status >= 400 && data.is_json === false && /<html/i.test(data.body || '')) {
+    extra.push('The error page is HTML: often a proxy, load balancer or wrong path, not the webhook itself.');
+  }
+  extra.forEach((html) => {
+    const p = document.createElement('p');
+    p.className = 'http-response-note';
+    p.innerHTML = html;
+    box.appendChild(p);
+  });
+
+  const details = (title, rows) => {
+    const d = document.createElement('details');
+    d.className = 'http-response-details';
+    d.innerHTML = `<summary>${escapeHtml(title)}</summary><table>${rows.map(([k, v]) => `<tr><th>${escapeHtml(k)}</th><td>${escapeHtml(v)}</td></tr>`).join('')}</table>`;
+    return d;
+  };
+  const respHeaders = data.headers || [];
+  box.appendChild(details(`Response headers (${respHeaders.length})`, respHeaders));
+  const sent = data.request || {};
+  const sentRows = [['Request', `${sent.method} ${sent.url}`], ...(sent.headers || []), ['Body', sent.body_bytes ? formatByteCount(sent.body_bytes) : 'none']];
+  box.appendChild(details('Request sent', sentRows));
+
+  let body;
+  if (method === 'HEAD') body = '(HEAD: the response has no body)';
+  else if (!data.body) body = '(empty body)';
+  else body = data.is_json ? reformatJson(data.body, '  ') : data.body;
+  showOutput(outputEl, body, status >= 400);
+}
+
+function attachHttpTester(tool, inputs, panel, outputEl, runBtn) {
+  runBtn.textContent = 'Send';
+  inputs.url.value = `${window.location.origin}/api/http-echo`;
+  inputs.url.placeholder = 'https://hooks.example.com/...';
+  inputs.url.spellcheck = false;
+  inputs.headers.spellcheck = false;
+  inputs.headers.rows = 4;
+
+  // Payload: live JSON check under the box, with the broken spot marked in the text.
+  const payloadField = panel.querySelector('.field[data-key="payload"]');
+  const overlay = attachOverlay(inputs.payload);
+  const jsonBar = document.createElement('div');
+  jsonBar.className = 'http-json-bar';
+  const jsonStatus = document.createElement('p');
+  jsonStatus.className = 'http-json-status';
+  jsonStatus.setAttribute('aria-live', 'polite');
+  const formatBtn = document.createElement('button');
+  formatBtn.type = 'button';
+  formatBtn.className = 'http-mini-btn';
+  formatBtn.textContent = 'Format';
+  formatBtn.title = 'Indent the JSON (2 spaces)';
+  const minifyBtn = document.createElement('button');
+  minifyBtn.type = 'button';
+  minifyBtn.className = 'http-mini-btn';
+  minifyBtn.textContent = 'Minify';
+  minifyBtn.title = 'Remove all whitespace (one line)';
+  jsonBar.append(jsonStatus, formatBtn, minifyBtn);
+  payloadField.appendChild(jsonBar);
+
+  // Send options next to the button.
+  const actions = panel.querySelector('.actions');
+  const timeoutLabel = document.createElement('label');
+  timeoutLabel.className = 'http-option';
+  timeoutLabel.textContent = 'Timeout ';
+  const timeoutInput = document.createElement('input');
+  timeoutInput.type = 'number';
+  timeoutInput.min = '1';
+  timeoutInput.max = '120';
+  timeoutInput.value = '10';
+  timeoutInput.className = 'http-timeout';
+  timeoutLabel.append(timeoutInput, document.createTextNode(' s'));
+  const tlsLabel = document.createElement('label');
+  tlsLabel.className = 'http-option';
+  const tlsInput = document.createElement('input');
+  tlsInput.type = 'checkbox';
+  tlsLabel.append(tlsInput, document.createTextNode(' Skip TLS verification (-k)'));
+  const sendStatus = document.createElement('span');
+  sendStatus.className = 'live-preview-status http-send-status';
+  actions.append(timeoutLabel, tlsLabel, sendStatus);
+  inputs.timeout = timeoutInput;
+  inputs.insecure = tlsInput;
+
+  // The curl box, between the inputs and the Send button.
+  const curlBox = document.createElement('section');
+  curlBox.className = 'http-curl';
+  curlBox.innerHTML = `
+    <div class="http-curl-head">
+      <h3>curl equivalent</h3>
+      <span class="http-curl-sub">updates as you type</span>
+      <button type="button" class="http-mini-btn http-curl-copy" title="Copy the curl command">Copy</button>
+    </div>
+    <pre class="http-curl-cmd"></pre>
+    <ul class="http-notes"></ul>
+    <p class="http-curl-foot">Quoting is for bash and zsh (Linux, macOS, WSL). In Windows PowerShell 5, run curl.exe: plain curl there is Invoke-WebRequest. Like Send, curl does not follow redirects unless you add -L.</p>`;
+  actions.before(curlBox);
+  const curlCmd = curlBox.querySelector('.http-curl-cmd');
+  const notesList = curlBox.querySelector('.http-notes');
+  const copyBtn = curlBox.querySelector('.http-curl-copy');
+
+  const responseBox = document.createElement('div');
+  responseBox.className = 'http-response';
+  responseBox.hidden = true;
+  outputEl.before(responseBox);
+  showOutput(outputEl, 'Press Send (Ctrl+Enter) and the response body appears here.');
+
+  let plan = null;
+  let sending = false;
+  const form = () => ({
+    method: inputs.method.value,
+    url: inputs.url.value,
+    headers: inputs.headers.value,
+    payload: inputs.payload.value,
+    insecure: tlsInput.checked
+  });
+
+  const refresh = () => {
+    plan = buildHttpRequestPlan(form());
+    const { json } = plan;
+
+    jsonStatus.className = `http-json-status ${json.state}`;
+    if (json.state === 'empty') {
+      jsonStatus.textContent = 'No payload: the request is sent without a body.';
+      overlay.plain();
+    } else if (json.state === 'valid') {
+      jsonStatus.textContent = `✓ Valid JSON: ${describeJsonValue(json.value)}, ${formatByteCount(json.bytes)}`;
+      overlay.plain();
+    } else {
+      jsonStatus.textContent = `✗ Line ${json.line}, column ${json.col}: ${json.message}${json.hint ? ` ${json.hint}` : ''}`;
+      overlay.render(rangesToHtml(inputs.payload.value, [{ start: json.start, end: json.end, cls: 'ov-error' }]));
+    }
+    formatBtn.disabled = json.state !== 'valid';
+    minifyBtn.disabled = json.state !== 'valid';
+
+    curlCmd.innerHTML = curlCommandHtml(plan.lines);
+    curlCmd.classList.toggle('is-invalid', json.state === 'invalid' && plan.method !== 'HEAD');
+    const icons = { ok: '✓', info: 'i', warn: '!', error: '✗' };
+    notesList.innerHTML = plan.notes
+      .map((note) => `<li class="${note.level}"><span class="http-note-icon" aria-hidden="true">${icons[note.level]}</span><span>${escapeHtml(note.text)}</span></li>`)
+      .join('');
+
+    runBtn.disabled = sending || plan.blockers.length > 0;
+    if (!sending) {
+      sendStatus.classList.toggle('error', plan.blockers.length > 0);
+      const reason = plan.blockers.length ? plan.blockers[0].replace(/\.$/, '') : '';
+      sendStatus.textContent = reason ? `Send is disabled: ${reason[0].toLowerCase()}${reason.slice(1)}.` : '';
+      sendStatus.title = sendStatus.textContent;
+    }
+  };
+
+  // Hovering the marked spot repeats the error next to it.
+  attachTextareaHover(inputs.payload, (index) => {
+    const { json } = plan;
+    if (json.state !== 'invalid') return null;
+    const { line } = httpLineCol(inputs.payload.value, index);
+    if (line !== json.line && !(index >= json.start && index < json.end)) return null;
+    return `<div class="regex-tip-title tip-error">Line ${json.line}, column ${json.col}</div>
+      <div>${escapeTip(json.message)}</div>${json.hint ? `<div class="tip-note">${escapeTip(json.hint)}</div>` : ''}`;
+  });
+
+  [inputs.url, inputs.headers, inputs.payload].forEach((el) => el.addEventListener('input', refresh));
+  [inputs.method, tlsInput].forEach((el) => el.addEventListener('change', refresh));
+  const reformat = (indent) => {
+    if (plan.json.state !== 'valid') return;
+    inputs.payload.value = reformatJson(inputs.payload.value, indent);
+    inputs.payload.dispatchEvent(new Event('input'));
+  };
+  formatBtn.addEventListener('click', () => reformat('  '));
+  minifyBtn.addEventListener('click', () => reformat(''));
+  copyBtn.addEventListener('click', () => copyWithFeedback(copyBtn, plan.command));
+
+  toolRunners[tool.id] = async () => {
+    refresh();
+    if (sending) return;
+    if (plan.blockers.length) {
+      sendStatus.classList.add('error');
+      return;
+    }
+    const { method } = plan;
+    sending = true;
+    runBtn.disabled = true;
+    sendStatus.classList.remove('error');
+    sendStatus.textContent = `Sending ${method} ...`;
+    showOutput(outputEl, 'Waiting for the response...');
+    try {
+      const res = await fetch(tool.endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          method,
+          url: plan.url,
+          headers: inputs.headers.value,
+          payload: plan.sendsBody ? inputs.payload.value : '',
+          timeout: Number(timeoutInput.value) || 10,
+          insecure: tlsInput.checked
+        })
+      });
+      const data = await res.json();
+      renderHttpResponse(responseBox, outputEl, data, method);
+      sendStatus.textContent = data.ok ? `HTTP ${data.status} in ${data.elapsed_ms} ms` : 'The request failed (details below).';
+      sendStatus.classList.toggle('error', !data.ok);
+    } catch (err) {
+      responseBox.hidden = true;
+      showOutput(outputEl, `Request failed: ${err}`, true);
+      sendStatus.textContent = 'The toolkit server did not answer. Is app.py running?';
+      sendStatus.classList.add('error');
+    } finally {
+      sending = false;
+      sendStatus.title = sendStatus.textContent;
+      runBtn.disabled = plan.blockers.length > 0;
+    }
+  };
+
+  refresh();
 }
 
 const ACTIVE_TAB_KEY = 'nat_active_tab';
@@ -4176,6 +4856,9 @@ function init() {
       refreshExplanation();
 
       panel.querySelector('.grid').after(createRegexCheatsheet(inputs.pattern));
+    }
+    if (tool.id === 'http') {
+      attachHttpTester(tool, inputs, panel, outputEl, runBtn);
     }
     attachHoverFeatures(tool, inputs, outputEl);
     attachAutoPreview(tool, inputs, outputEl, panel);
